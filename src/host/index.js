@@ -20,7 +20,11 @@ export async function apply(ctx, input) {
   const store = await BindingStore.open(ctx)
   const adapter = new AntigravityNativeAdapter(config, ctx, store)
   try {
-    ctx.llm.registerAdapter([PROVIDER], adapter)
+    const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+    ctx.on('loader/volatile-update', () => {
+      adapter.invalidateDiscovery()
+      registration.replace([PROVIDER])
+    })
     const guard = new ModelFamilyGuard(ctx)
     guard.install()
     ctx.effect(() => () => adapter.dispose(), 'antigravity-native: sessions and binding store')

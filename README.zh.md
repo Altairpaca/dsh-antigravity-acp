@@ -44,15 +44,25 @@ dsh plugin --profile desktop add dsh-antigravity-native
 
 DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用。权限请求使用 DSH 的审批服务，每次最多只允许一个匹配操作。
 
-重复重试、历史编辑、分叉、重生成和 DSH Compaction 都会被拒绝，避免重新执行结果不确定的任务。标题生成使用独立的 agy Utility Session。
+重复重试、历史编辑、分叉、重生成和 DSH Compaction 都会被拒绝，避免重新执行结果不确定的任务。标题生成使用独立的 agy Utility Session。关闭 `generateTitle` 后，插件会在创建该 Session 前拒绝 Antigravity 标题请求，DSH 保留回退标题；标题服务可能在 Host 日志中记录这次被拒绝的自动请求。ACP 初始化报告真实的 `dsh-antigravity-native` 包名和版本，不会冒充 Zed 或其他编辑器。
+
+## 偏好设置
+
+打开 **设置 → Antigravity** 可编辑全部配置字段。修改先保存在本地草稿中，只有点击 **保存更改** 才会一次性写入。保存会更新实时配置、刷新模型发现并关闭现有托管 agy Session，不重启插件；后续消息会按当前配置恢复持久化绑定。仅提交实际编辑的字段；外部更新会刷新未编辑字段，同一字段冲突时保留草稿并显示检查提示。
+
+标题生成默认关闭。开启时会先弹出风险提示，说明独立 agy 请求、内容传输、配额消耗和提供方条款；确认只会将开关放入草稿，保存后才生效。
+
+标题生成开启时可编辑 `discoveryWorkspace`。关闭标题生成只会锁定编辑器：此前保存的自定义目录仍用于模型发现和其他 Utility 请求。
 
 ## 配置
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
+| `generateTitle` | `false` | 风险确认后，允许通过独立 agy Utility Session 生成模型驱动的 DSH 标题；关闭后保留 DSH 回退标题 |
 | `binaryPath` | `agy` | 现有 Antigravity CLI 可执行文件 |
-| `discoveryWorkspace` | — | 可选的模型发现与 Utility 请求工作区。未设置时使用 DSH 进程工作目录；普通 agy Session 始终使用对应 DSH Session 的工作区 |
+| `discoveryWorkspace` | — | 可选的模型发现与 Utility 请求工作区。未设置时使用 DSH 进程工作目录；普通 agy Session 始终使用对应 DSH Session 的工作区。标题关闭时编辑器锁定，但已保存路径仍然生效 |
 | `sandbox` | `true` | 向 `agy acp` 传递 `--sandbox` |
+| `allowNonLocalhost` | `false` | 当 Host 的 Web 监听地址超出回环地址时，允许模型发现和对话请求 |
 | `requestTimeoutMs` | `30000` | ACP 初始化和模型配置的超时时间 |
 | `stopGraceMs` | `5000` | 终止托管进程前等待 EOF 的宽限时间 |
 | `contextWindow` | `110000` | 提供给 DSH 的保守路由元数据 |
@@ -67,7 +77,7 @@ DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文�
 - 尚未导入已有 agy Session。
 - 绑定 Session 不支持编辑、分叉、重生成和 DSH Compaction。
 - 不渲染完整的 ACP 工具卡片、差异、计划和 Artifacts；原生运行状态与助手内容仍然可见。
-- 仅支持文本输入，尚未实现附件。
+- 当 `agy` 与 DSH 附件服务均可用时，支持图片附件（PNG、JPEG、WebP、GIF）通过 ACP 图片块原生发送；非图片文件附件尚未原生透传。
 - 模型选择器中的体系过滤通过自动恢复非法选择和执行前拒绝实现，而不是 Core 选择钩子。
 - 本集成未获得 Google 或 DeepSeek 的官方认可。个人订阅的使用仍需遵守 Google 当前条款和产品专项说明。
 

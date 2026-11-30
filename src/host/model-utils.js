@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { LlmError, offloadedImageText, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+
+export const MAX_SINGLE_IMAGE_BYTES = 5 * 1024 * 1024
+export const MAX_TURN_IMAGE_BASE64_BYTES = 20 * 1024 * 1024
 
 export function optionValues(option) {
   return (option?.options ?? []).flatMap(entry =>
@@ -25,8 +28,38 @@ export function messageText(message) {
   return message.content.flatMap(block => block.type === 'text' && block.text.trim() ? [block.text] : []).join('\n\n')
 }
 
+export function hasActiveImages(messages) {
+  return messages.some(message =>
+    message.content.some(block => block.type === 'image' && block.offloaded !== true),
+  )
+}
+
+function canonicalBlock(block) {
+  if (block?.type === 'image' && block.attachment?.attachmentId) {
+    return { type: 'image', attachmentId: block.attachment.attachmentId }
+  }
+  return block
+}
+
 export function messageSignature(message) {
-  return createHash('sha256').update(JSON.stringify(message.content)).digest('hex')
+  return createHash('sha256').update(JSON.stringify(message.content.map(canonicalBlock))).digest('hex')
+}
+
+function utilityImageSummary(attachment) {
+  const label = attachment?.name || attachment?.attachmentId || 'image'
+  const details = [
+    attachment?.width && attachment?.height ? `${attachment.width}x${attachment.height}` : undefined,
+    attachment?.mediaType,
+  ].filter(Boolean).join(', ')
+  return details ? `[image: ${label} (${details})]` : `[image: ${label}]`
+}
+
+function utilityMessageText(message) {
+  return message.content.flatMap(block => {
+    if (block.type === 'text' && block.text.trim()) return [block.text]
+    if (block.type === 'image') return [utilityImageSummary(block.attachment)]
+    return []
+  }).join('\n\n')
 }
 
 export function utilityPrompt(options) {
@@ -34,8 +67,76 @@ export function utilityPrompt(options) {
     ?.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n') ?? ''
   const messages = options.messages.flatMap(message => {
     if (message.role === 'system') return []
-    const text = messageText(message)
+    const text = utilityMessageText(message)
     return text ? `${message.role.toUpperCase()}:\n${text}` : []
   })
   return [system && `SYSTEM:\n${system}`, ...messages].filter(Boolean).join('\n\n')
+}
+
+async function readImagePayload(attachments, ref, imageTarget, signal) {
+  if (!attachments) {
+    throw new LlmError('Antigravity image attachments require the DSH attachment service.', 'ACP_ATTACHMENTS_UNAVAILABLE')
+  }
+  let raw
+  let mimeType
+  if (typeof attachments.readImageRequest === 'function') {
+    const version = await attachments.readImageRequest(ref, imageTarget(ref), signal)
+    raw = version?.data
+    mimeType = version?.mediaType ?? ref?.mediaType
+  } else if (typeof attachments.readImage === 'function') {
+    const stored = await attachments.readImage(ref, signal)
+    raw = stored?.data
+    mimeType = stored?.ref?.mediaType ?? ref?.mediaType
+  } else {
+    throw new LlmError('The DSH attachment service does not expose an image reader.', 'ACP_ATTACHMENTS_UNAVAILABLE')
+  }
+  if (!(raw instanceof Uint8Array) || raw.byteLength === 0 || typeof mimeType !== 'string' || !mimeType.trim()) {
+    throw new LlmError('The attached image payload from DSH storage is invalid or empty.', 'ACP_ATTACHMENT_READ_FAILED')
+  }
+  return {
+    mimeType,
+    data: Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('base64'),
+  }
+}
+
+export async function buildPromptBlocks(messages, {
+  attachments,
+  imageTarget,
+  maxBase64Bytes = MAX_TURN_IMAGE_BASE64_BYTES,
+  signal,
+}) {
+  const blocks = []
+  let pendingText = []
+  let totalImageBase64Bytes = 0
+  const flushText = () => {
+    if (!pendingText.length) return
+    blocks.push({ type: 'text', text: pendingText.join('\n\n') })
+    pendingText = []
+  }
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'text') {
+        if (block.text.trim()) pendingText.push(block.text)
+        continue
+      }
+      if (block.type === 'image') {
+        if (block.offloaded === true) {
+          pendingText.push(offloadedImageText(block.attachment))
+          continue
+        }
+        flushText()
+        const image = await readImagePayload(attachments, block.attachment, imageTarget, signal)
+        totalImageBase64Bytes += image.data.length
+        if (totalImageBase64Bytes > maxBase64Bytes) {
+          throw new LlmError(
+            'The attached images exceed Antigravity’s per-turn size limit. Send fewer or smaller images.',
+            'ACP_IMAGE_TOO_LARGE',
+          )
+        }
+        blocks.push({ type: 'image', mimeType: image.mimeType, data: image.data })
+      }
+    }
+  }
+  flushText()
+  return blocks
 }

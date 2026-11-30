@@ -1,12 +1,15 @@
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import { RequestError } from '@agentclientprotocol/sdk'
-import { resolveDiscoveryWorkspace } from './config.js'
+import { resolveDiscoveryWorkspace, snapshotConfig } from './config.js'
+import { isLocalDeployment } from './deployment.js'
 import { AcpProcess } from './acp-process.js'
 import { NativeAcpSession } from './native-session.js'
 import {
+  buildPromptBlocks,
+  hasActiveImages,
   isHumanMessage,
+  MAX_SINGLE_IMAGE_BYTES,
   messageSignature,
-  messageText,
   reasoningMetadata,
   utilityPrompt,
 } from './model-utils.js'
@@ -36,8 +39,10 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     this.ctx = ctx
     this.store = store
     this.sessions = new Map()
+    this.retiring = new Set()
     this.catalog = undefined
     this.discovery = undefined
+    this.configGeneration = 0
     this.disposed = false
   }
 
@@ -45,73 +50,137 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     return { id: provider, name: 'Antigravity ACP' }
   }
 
-  async discover() {
+  invalidateDiscovery() {
+    this.configGeneration += 1
+    this.catalog = undefined
+    this.discovery = undefined
+    const sessions = [...this.sessions.values()]
+    this.sessions.clear()
+    if (sessions.length) {
+      const closing = Promise.allSettled(sessions.map(session => session.close()))
+      this.retiring.add(closing)
+      void closing.then(() => { this.retiring.delete(closing) })
+    }
+  }
+
+  assertGeneration(generation) {
+    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
+    if (generation !== this.configGeneration) {
+      throw failure('Antigravity settings changed while preparing this request. Prepare it again before dispatch.', 'ACP_CONFIG_CHANGED')
+    }
+  }
+
+  assertDeployment(config) {
+    if (!config.allowNonLocalhost && !isLocalDeployment(this.ctx)) {
+      throw failure('Antigravity is disabled on a non-localhost DSH listener. Enable Allow non-localhost deployments in Settings → Antigravity first.', 'ACP_NON_LOCALHOST_DISABLED')
+    }
+  }
+
+  inputModalitiesFor(supportsImage) {
+    return supportsImage && this.ctx.get('attachments') ? ['text', 'image'] : ['text']
+  }
+
+  imageRequestTarget(_provider, _model, image) {
+    const maxBytes = Number.isSafeInteger(image?.bytes) && image.bytes > 0
+      ? Math.min(image.bytes, MAX_SINGLE_IMAGE_BYTES)
+      : MAX_SINGLE_IMAGE_BYTES
+    return {
+      width: image.width,
+      height: image.height,
+      maxBytes,
+    }
+  }
+
+  async discover(config = snapshotConfig(this.config)) {
+    this.assertDeployment(config)
     if (this.catalog) return this.catalog
+    const generation = this.configGeneration
     this.discovery ??= (async () => {
       const session = await NativeAcpSession.start({
         runtime: this.ctx.subprocess,
-        config: this.config,
+        config,
         agent: undefined,
         approval: undefined,
-        cwd: resolveDiscoveryWorkspace(this.config),
+        cwd: resolveDiscoveryWorkspace(config),
       })
       try {
         const modelOption = session.configOptions.find(option => option.id === 'model')
         const thinkingOption = session.configOptions.find(option => option.category === 'thought_level')
         const reasoning = reasoningMetadata(thinkingOption)
+        const supportsImage = session.promptCapabilities?.image === true
         const models = (modelOption?.options ?? []).flatMap(entry =>
           'value' in entry ? [entry] : (entry.options ?? []),
         ).map(model => ({
           id: model.value,
           name: model.name || model.value,
           description: 'Antigravity ACP with agy-native history and tools',
-          inputModalities: ['text'],
           reasoning,
         }))
-        this.catalog = { models, reasoning }
-        return this.catalog
+        return { models, reasoning, supportsImage }
       } finally {
         await session.close()
       }
     })()
+    const discovery = this.discovery
     try {
-      return await this.discovery
+      const catalog = await discovery
+      if (generation === this.configGeneration && this.discovery === discovery) this.catalog = catalog
+      return catalog
     } catch (error) {
-      this.discovery = undefined
+      if (this.discovery === discovery) this.discovery = undefined
       throw classify(error)
     }
   }
 
   async listModels(provider) {
-    const { models } = await this.discover()
-    return models.map(model => ({ ...model, provider }))
+    const { models, supportsImage } = await this.discover()
+    const inputModalities = this.inputModalitiesFor(supportsImage)
+    return models.map(model => ({ ...model, provider, inputModalities }))
   }
 
   async resolveModel(provider, model) {
-    const { models, reasoning } = await this.discover()
+    const config = snapshotConfig(this.config)
+    const { models, reasoning, supportsImage } = await this.discover(config)
     const selected = models.find(candidate => candidate.id === model)
     return {
       provider,
       id: model,
       name: selected?.name ?? model,
-      inputModalities: ['text'],
-      context: { contextWindow: this.config.contextWindow },
+      inputModalities: this.inputModalitiesFor(supportsImage),
+      context: { contextWindow: config.contextWindow },
       reasoning,
     }
   }
 
-  async *utility(options) {
+  async prepareCall(provider, model, signal) {
+    const generation = this.configGeneration
+    const config = snapshotConfig(this.config)
+    const resolved = await this.resolveModel(provider, model, signal)
+    this.assertGeneration(generation)
+    return {
+      model: resolved,
+      stream: options => this.streamWithConfig(options, config, generation),
+    }
+  }
+
+  async *utility(options, config, generation) {
+    this.assertGeneration(generation)
+    if (options.purpose === 'session-title' && !config.generateTitle) {
+      throw failure('Antigravity title generation is disabled. DSH will keep its fallback title.', 'ACP_TITLE_DISABLED')
+    }
     const session = await NativeAcpSession.start({
       runtime: this.ctx.subprocess,
-      config: this.config,
+      config,
       agent: undefined,
       approval: undefined,
-      cwd: this.config.discoveryWorkspace,
+      cwd: resolveDiscoveryWorkspace(config),
     })
     try {
+      this.assertGeneration(generation)
       await session.applySelection(options.model, options.reasoningEffort)
+      this.assertGeneration(generation)
       const prompt = utilityPrompt(options)
-      if (Buffer.byteLength(prompt, 'utf8') > this.config.maxPromptBytes) {
+      if (Buffer.byteLength(prompt, 'utf8') > config.maxPromptBytes) {
         throw failure('The Antigravity utility request is too large. Shorten the conversation or utility input.', 'ACP_PROMPT_TOO_LARGE')
       }
       yield* session.prompt(prompt, options.signal)
@@ -120,13 +189,18 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     }
   }
 
-  async *stream(options) {
-    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
+  stream(options) {
+    return this.streamWithConfig(options, snapshotConfig(this.config), this.configGeneration)
+  }
+
+  async *streamWithConfig(options, config, generation) {
+    this.assertGeneration(generation)
+    this.assertDeployment(config)
     if (options.purpose === 'compaction') {
       throw failure('DSH compaction is not supported for an Antigravity-bound Session. Start a new Session instead.', 'ACP_UNSUPPORTED_PURPOSE')
     }
     if (options.purpose !== undefined || options.sessionId === undefined) {
-      yield* this.utility(options)
+      yield* this.utility(options, config, generation)
       return
     }
     const sessionId = options.sessionId
@@ -135,19 +209,27 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     const cwd = this.ctx.workingDirectory.get(agent.session)
     const userMessages = options.messages.filter(isHumanMessage)
     let binding = await this.store.get(sessionId)
+    this.assertGeneration(generation)
     let session = this.sessions.get(sessionId)
     if (!binding && userMessages.length !== 1) {
       throw failure('An existing DSH Session cannot switch to Antigravity. Start a new Session instead.', 'ACP_MODEL_FAMILY_LOCKED')
     }
     if (!session) {
-      session = await NativeAcpSession.start({
+      const started = await NativeAcpSession.start({
         runtime: this.ctx.subprocess,
-        config: this.config,
+        config,
         agent,
         approval: this.ctx.get('approval'),
         cwd,
         sessionId: binding?.agySessionId,
       })
+      try {
+        this.assertGeneration(generation)
+      } catch (error) {
+        await started.close()
+        throw error
+      }
+      session = started
       this.sessions.set(sessionId, session)
     }
     if (binding && binding.cwd !== cwd) {
@@ -163,10 +245,27 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     if (userMessages.length === previousCount) {
       throw failure('This message was already sent to Antigravity. Retry is disabled to prevent duplicate tool execution.', 'ACP_DUPLICATE_PROMPT')
     }
-    const text = userMessages.slice(previousCount).map(messageText).filter(Boolean).join('\n\n')
-    if (!text.trim()) throw failure('Enter a text message before using Antigravity.', 'ACP_EMPTY_PROMPT')
+    const pendingMessages = userMessages.slice(previousCount)
+    if (hasActiveImages(pendingMessages) && !session.promptCapabilities?.image) {
+      throw failure('This Antigravity CLI version does not support image attachments.', 'ACP_IMAGE_UNSUPPORTED')
+    }
+    let promptBlocks
+    try {
+      promptBlocks = await buildPromptBlocks(pendingMessages, {
+        attachments: this.ctx.get('attachments'),
+        imageTarget: ref => this.imageRequestTarget(options.provider, options.model, ref),
+        signal: options.signal,
+      })
+    } catch (error) {
+      if (error instanceof LlmError) throw error
+      if (options.signal?.aborted) throw failure('Antigravity generation was cancelled.', 'ABORTED')
+      throw failure('Could not read an attached image from DSH storage.', 'ACP_ATTACHMENT_READ_FAILED')
+    }
+    this.assertGeneration(generation)
+    if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
     try {
       await session.applySelection(options.model, options.reasoningEffort)
+      this.assertGeneration(generation)
       binding = {
         agySessionId: session.sessionId,
         cwd,
@@ -174,7 +273,8 @@ export class AntigravityNativeAdapter extends LlmAdapter {
         lastUserSignature: messageSignature(userMessages.at(-1)),
       }
       await this.store.put(sessionId, binding)
-      yield* session.prompt(text, options.signal)
+      this.assertGeneration(generation)
+      yield* session.prompt(promptBlocks, options.signal)
     } catch (error) {
       throw classify(error)
     }
@@ -182,9 +282,14 @@ export class AntigravityNativeAdapter extends LlmAdapter {
 
   async dispose() {
     this.disposed = true
+    this.configGeneration += 1
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
-    await Promise.allSettled(sessions.map(session => session.close()))
+    await Promise.allSettled([
+      ...sessions.map(session => session.close()),
+      ...this.retiring,
+    ])
+    this.retiring.clear()
     await this.store.close()
   }
 }

@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 export class TestSubprocessRuntime {
   constructor(fakeServerPath) {
     this.fakeServerPath = fakeServerPath
+    this.spawnCalls = 0
   }
 
   async resolveExecutable(command) {
@@ -11,6 +12,7 @@ export class TestSubprocessRuntime {
   }
 
   spawn(spec) {
+    this.spawnCalls += 1
     const argv = this.fakeServerPath
       ? [process.execPath, this.fakeServerPath, ...spec.argv.slice(2)]
       : spec.argv

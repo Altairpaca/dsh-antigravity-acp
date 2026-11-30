@@ -1,5 +1,6 @@
 import { Readable, Writable } from 'node:stream'
 import { client, methods, ndJsonStream } from '@agentclientprotocol/sdk'
+import manifest from '../../package.json' with { type: 'json' }
 import { AntigravityError } from './errors.js'
 
 /** One agy acp subprocess and its single ACP connection. */
@@ -46,7 +47,7 @@ export class AcpProcess {
     child.stderr?.resume()
     let connection
     try {
-      const app = client({ name: 'dsh-antigravity-panel' })
+      const app = client({ name: manifest.name })
         .onNotification(methods.client.session.update, ({ params }) => {
           onUpdate(params)
         })
@@ -62,7 +63,7 @@ export class AcpProcess {
         methods.agent.initialize,
         {
           protocolVersion: 1,
-          clientInfo: { name: 'dsh-antigravity-panel', version: '0.1.0' },
+          clientInfo: { name: manifest.name, version: manifest.version },
           clientCapabilities: {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
@@ -139,10 +140,20 @@ export class AcpProcess {
     )
   }
 
-  prompt(sessionId, text, signal) {
+  get promptCapabilities() {
+    const caps = this.initializeResult?.agentCapabilities?.promptCapabilities
+    return {
+      image: caps?.image === true,
+      audio: caps?.audio === true,
+      embeddedContext: caps?.embeddedContext === true,
+    }
+  }
+
+  prompt(sessionId, input, signal) {
+    const prompt = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     return this.#request(
       methods.agent.session.prompt,
-      { sessionId, prompt: [{ type: 'text', text }] },
+      { sessionId, prompt },
       undefined,
       signal,
     )

@@ -32,6 +32,12 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 assert.equal(pkg.name, 'dsh-antigravity-native')
 assert.notEqual(pkg.private, true)
 assert.equal(pkg.publishConfig?.access, 'public')
+assert.equal(pkg.exports?.['./client'], './src/client/index.js')
+assert.equal(pkg.dsh?.client?.platform, 'web')
+const client = readFileSync(join(root, 'src', 'client', 'index.js'), 'utf8')
+for (const forbidden of ['@deepseek-ai/dsh-client-', '.appendChild(', '.replaceChildren(', '.insertAdjacentHTML(', 'localStorage']) {
+  assert(!client.includes(forbidden), `Forbidden Client dependency or global access: ${forbidden}`)
+}
 for (const file of pkg.files) assert(existsSync(join(root, file)), `Missing packaged file: ${file}`)
 for (const locale of ['en', 'zh']) {
   const dictionary = JSON.parse(readFileSync(join(root, 'locale', `${locale}.json`), 'utf8'))

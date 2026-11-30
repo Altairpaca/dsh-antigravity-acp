@@ -44,15 +44,25 @@ The first prompt creates an agy Session in the DSH Session's current working dir
 
 DSH stores the messages needed for native Chat. Antigravity independently owns the model context and tool history. Only new user messages are forwarded; prior DSH history, system prompts, and DSH tool declarations are not sent to agy. ACP text and reasoning blocks become ordinary DSH stream chunks. ACP tool notifications are not re-executed or duplicated as DSH tool calls. Permission requests use DSH's approval service and allow only one matching action.
 
-Duplicate retries, history edits, forks, regeneration, and DSH compaction are rejected instead of replaying an uncertain task. Title generation uses an independent agy Utility Session.
+Duplicate retries, history edits, forks, regeneration, and DSH compaction are rejected instead of replaying an uncertain task. Title generation uses an independent agy Utility Session. When `generateTitle` is off, the plugin declines Antigravity title requests before starting that session and DSH retains its fallback title; the title service may record the declined automatic request in Host logs. ACP initialization reports the real `dsh-antigravity-native` package name and version, not Zed or another editor identity.
+
+## Preferences
+
+Open **Settings → Antigravity** to edit every configuration field. Changes are staged locally and written together only when you select **Save changes**. Saving updates the live configuration without restarting the plugin, refreshes model discovery, and closes existing managed agy Sessions; later prompts restore their persisted bindings with the current settings. Only edited fields are submitted. External updates refresh untouched fields; a same-field conflict preserves your draft and shows a review notice.
+
+Title generation is off by default. Turning it on first opens a risk dialog explaining the independent agy request, content disclosure, quota use, and provider terms; confirmation only stages the switch, and saving applies it.
+
+The `discoveryWorkspace` editor is enabled while title generation is on. Turning title generation off only locks the editor: a previously saved custom directory still applies to model discovery and other Utility requests.
 
 ## Configuration
 
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `generateTitle` | `false` | Allow model-backed DSH titles through an independent agy Utility Session after risk confirmation; when off, DSH retains its fallback title |
 | `binaryPath` | `agy` | Existing Antigravity CLI executable |
-| `discoveryWorkspace` | — | Optional workspace for model discovery and utility requests; when unset, the DSH process working directory is used. Ordinary agy Sessions always use their own DSH Session workspace |
+| `discoveryWorkspace` | — | Optional workspace for model discovery and utility requests; when unset, the DSH process working directory is used. Ordinary agy Sessions always use their own DSH Session workspace. The settings editor is locked while titles are off, but a saved path remains effective |
 | `sandbox` | `true` | Pass `--sandbox` to `agy acp` |
+| `allowNonLocalhost` | `false` | Allow model discovery and prompts when the Host's Web listener binds beyond a loopback address |
 | `requestTimeoutMs` | `30000` | ACP setup and model configuration deadline |
 | `stopGraceMs` | `5000` | EOF grace before managed process termination |
 | `contextWindow` | `110000` | Conservative route metadata used by DSH |
@@ -67,7 +77,7 @@ The plugin adds no text to DSH-native model routes. For an Antigravity-bound Ses
 - Existing agy Sessions are not imported.
 - Editing, forking, regeneration, and DSH compaction are rejected for bound Sessions.
 - Rich ACP tool cards, diffs, plans, and artifacts are not rendered; native running status and assistant content remain available.
-- Text prompts only; attachments are not implemented.
+- Image attachments (PNG, JPEG, WebP, GIF) are forwarded as ACP image blocks when both `agy` and DSH's attachment store support them; non-image file attachments are not forwarded natively.
 - Model-family filtering in the picker is supplemented by automatic selection restoration and execution-time rejection rather than a Core selection hook.
 - This integration has no Google or DeepSeek endorsement. Personal-subscription use remains subject to Google's terms and product-specific clarifications.
 

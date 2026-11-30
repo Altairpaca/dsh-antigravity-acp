@@ -1,10 +1,11 @@
 {
   "name": "dsh-antigravity-native",
-  "version": "0.1.2",
+  "version": "0.2.1",
   "description": "Native DSH model, workspace, session and chat integration for existing Antigravity ACP logins.",
   "type": "module",
   "exports": {
     ".": "./src/host/index.js",
+    "./client": "./src/client/index.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -14,6 +15,7 @@
     "locale",
     "docs",
     "icon.svg",
+    "screenshots.json",
     "README.md",
     "README.zh.md",
     "LICENSE"
@@ -21,6 +23,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general"
+      ]
     }
   },
   "scripts": {
@@ -37,6 +46,7 @@
     "@deepseek-ai/cordis": "~4.1.0",
     "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
     "@deepseek-ai/dsh-agent-default-model": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
     "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
     "@deepseek-ai/dsh-user-approval": "0.2.2-rc.5",

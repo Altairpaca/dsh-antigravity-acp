@@ -16,24 +16,32 @@ class MemoryStore {
   async close() {}
 }
 
-async function fixture() {
+async function fixture(overrides = {}, deploymentHost, attachments) {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-antigravity-native-test-'))
   const promptLog = join(cwd, 'prompts.log')
+  const promptJsonLog = join(cwd, 'prompts.jsonl')
   process.env.FAKE_AGY_PROMPT_LOG = promptLog
+  process.env.FAKE_AGY_PROMPT_JSON_LOG = promptJsonLog
   const sessionId = 'native-session'
   const agent = { id: sessionId, session: { id: sessionId } }
+  const runtime = new TestSubprocessRuntime(fakeServer)
   const ctx = {
-    subprocess: new TestSubprocessRuntime(fakeServer),
+    subprocess: runtime,
     agents: { get: id => id === sessionId ? agent : undefined },
     workingDirectory: { get: () => cwd },
-    get: () => undefined,
+    get: name => {
+      if (name === 'webServer' && deploymentHost !== undefined) return { host: deploymentHost }
+      if (name === 'attachments') return attachments
+      return undefined
+    },
   }
   const adapter = new AntigravityNativeAdapter(resolveConfig({
     binaryPath: process.execPath,
     discoveryWorkspace: cwd,
     stopGraceMs: 1000,
+    ...overrides,
   }), ctx, new MemoryStore())
-  return { cwd, promptLog, adapter, sessionId }
+  return { cwd, promptLog, promptJsonLog, adapter, runtime, sessionId }
 }
 
 async function collect(adapter, options) {
@@ -92,5 +100,316 @@ test('rejects compaction and diverged history without calling a model', async ()
     await adapter.dispose()
     await rm(cwd, { recursive: true, force: true })
     delete process.env.FAKE_AGY_PROMPT_LOG
+  }
+})
+
+test('disables Antigravity title requests before starting a Utility Session', async () => {
+  const { cwd, adapter, runtime, sessionId } = await fixture({ generateTitle: false })
+  try {
+    await assert.rejects(() => collect(adapter, options(sessionId, [
+      { role: 'user', content: [{ type: 'text', text: 'Generate a title' }] },
+    ], { purpose: 'session-title' })), error => error.code === 'ACP_TITLE_DISABLED')
+    assert.equal(runtime.spawnCalls, 0)
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+  }
+})
+
+test('runs the independent title Utility Session when explicitly enabled', async () => {
+  const { cwd, promptLog, adapter, runtime, sessionId } = await fixture({ generateTitle: true })
+  try {
+    const chunks = await collect(adapter, options(sessionId, [
+      { role: 'user', content: [{ type: 'text', text: 'Title source text' }] },
+    ], { purpose: 'session-title' }))
+    assert(chunks.some(chunk => chunk.type === 'text-delta'))
+    assert.equal(runtime.spawnCalls, 1)
+    assert((await readFile(promptLog, 'utf8')).includes('Title source text'))
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+  }
+})
+
+test('invalidates cached model discovery after a volatile configuration update', async () => {
+  const { cwd, adapter, runtime } = await fixture()
+  try {
+    await adapter.listModels(PROVIDER)
+    await adapter.listModels(PROVIDER)
+    assert.equal(runtime.spawnCalls, 1)
+    adapter.invalidateDiscovery()
+    await adapter.listModels(PROVIDER)
+    assert.equal(runtime.spawnCalls, 2)
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+  }
+})
+
+test('rejects a prepared call when its discovery generation becomes stale', async () => {
+  const { cwd, adapter } = await fixture()
+  try {
+    let release
+    const discovery = new Promise(resolve => { release = resolve })
+    adapter.discover = () => discovery
+    const preparing = adapter.prepareCall(PROVIDER, 'model-a')
+    const rejection = assert.rejects(preparing, error => error.code === 'ACP_CONFIG_CHANGED')
+    adapter.invalidateDiscovery()
+    release({ models: [{ id: 'model-a', name: 'Model A', inputModalities: ['text'] }], reasoning: undefined })
+    await rejection
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+  }
+})
+
+test('refuses dispatch from a prepared call after configuration changes', async () => {
+  const { cwd, adapter, runtime, sessionId } = await fixture()
+  try {
+    const prepared = await adapter.prepareCall(PROVIDER, 'model-a')
+    assert.equal(runtime.spawnCalls, 1)
+    adapter.invalidateDiscovery()
+    const stream = prepared.stream(options(sessionId, [
+      { role: 'user', content: [{ type: 'text', text: 'must not cross generations' }] },
+    ]))
+    await assert.rejects(async () => { for await (const _chunk of stream) {} }, error => error.code === 'ACP_CONFIG_CHANGED')
+    assert.equal(runtime.spawnCalls, 1)
+    await adapter.prepareCall(PROVIDER, 'model-a')
+    assert.equal(runtime.spawnCalls, 2)
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+  }
+})
+
+test('reports the real plugin identity during ACP initialization', async () => {
+  const { cwd, adapter } = await fixture()
+  const initializeLog = join(cwd, 'initialize.json')
+  process.env.FAKE_AGY_INITIALIZE_LOG = initializeLog
+  try {
+    await adapter.listModels(PROVIDER)
+    const params = JSON.parse(await readFile(initializeLog, 'utf8'))
+    const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    assert.deepEqual(params.clientInfo, { name: 'dsh-antigravity-native', version: manifest.version })
+    assert(!JSON.stringify(params.clientInfo).toLowerCase().includes('zed'))
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_INITIALIZE_LOG
+  }
+})
+
+test('blocks a non-localhost listener by default and allows explicit opt-in', async () => {
+  const blocked = await fixture({}, '192.0.2.20')
+  try {
+    await assert.rejects(() => blocked.adapter.listModels(PROVIDER), error => error.code === 'ACP_NON_LOCALHOST_DISABLED')
+    await assert.rejects(() => collect(blocked.adapter, options(blocked.sessionId, [
+      { role: 'user', content: [{ type: 'text', text: 'must not start' }] },
+    ])), error => error.code === 'ACP_NON_LOCALHOST_DISABLED')
+    assert.equal(blocked.runtime.spawnCalls, 0)
+  } finally {
+    await blocked.adapter.dispose()
+    await rm(blocked.cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+  }
+  const allowed = await fixture({ allowNonLocalhost: true }, '192.0.2.20')
+  try {
+    assert.equal((await allowed.adapter.listModels(PROVIDER)).length, 2)
+    assert.equal(allowed.runtime.spawnCalls, 1)
+  } finally {
+    await allowed.adapter.dispose()
+    await rm(allowed.cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+})
+
+test('advertises image input modality only when agy and attachments are both available', async () => {
+  const withoutStore = await fixture()
+  try {
+    const models = await withoutStore.adapter.listModels(PROVIDER)
+    assert.deepEqual(models[0].inputModalities, ['text'])
+    const resolved = await withoutStore.adapter.resolveModel(PROVIDER, 'model-a')
+    assert.deepEqual(resolved.inputModalities, ['text'])
+  } finally {
+    await withoutStore.adapter.dispose()
+    await rm(withoutStore.cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+
+  const fakeAttachments = { readImageRequest: async () => { throw new Error('unused') } }
+  const withStore = await fixture({}, undefined, fakeAttachments)
+  try {
+    const models = await withStore.adapter.listModels(PROVIDER)
+    assert.deepEqual(models[0].inputModalities, ['text', 'image'])
+    const resolved = await withStore.adapter.resolveModel(PROVIDER, 'model-a')
+    assert.deepEqual(resolved.inputModalities, ['text', 'image'])
+  } finally {
+    await withStore.adapter.dispose()
+    await rm(withStore.cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+
+  process.env.FAKE_AGY_DISABLE_IMAGE = '1'
+  const unsupportedAgy = await fixture({}, undefined, fakeAttachments)
+  try {
+    const models = await unsupportedAgy.adapter.listModels(PROVIDER)
+    assert.deepEqual(models[0].inputModalities, ['text'])
+    await assert.rejects(() => collect(unsupportedAgy.adapter, options(unsupportedAgy.sessionId, [
+      {
+        role: 'user',
+        content: [{
+          type: 'image',
+          attachment: { attachmentId: 'sha256:11111111', mediaType: 'image/png', bytes: 4, width: 1, height: 1 },
+        }],
+      },
+    ])), error => error.code === 'ACP_IMAGE_UNSUPPORTED')
+  } finally {
+    delete process.env.FAKE_AGY_DISABLE_IMAGE
+    await unsupportedAgy.adapter.dispose()
+    await rm(unsupportedAgy.cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+})
+
+test('forwards ordered text and image blocks, supports image-only turns, and tolerates historical image offload', async () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+  const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+  const reads = []
+  const attachments = {
+    async readImageRequest(ref, target) {
+      reads.push({ id: ref.attachmentId, target })
+      const data = ref.attachmentId === 'sha256:aaaaaaaa' ? pngBytes : jpgBytes
+      return {
+        variantId: `variant:${ref.attachmentId}`,
+        attachment: ref,
+        data,
+        mediaType: ref.mediaType,
+        bytes: data.byteLength,
+        width: ref.width,
+        height: ref.height,
+      }
+    },
+  }
+  const pngRef = { attachmentId: 'sha256:aaaaaaaa', mediaType: 'image/png', bytes: 4, width: 100, height: 80, name: 'shot.png' }
+  const jpgRef = { attachmentId: 'sha256:bbbbbbbb', mediaType: 'image/jpeg', bytes: 4, width: 200, height: 120, name: 'photo.jpg' }
+  const { cwd, promptJsonLog, adapter, sessionId } = await fixture({}, undefined, attachments)
+  try {
+    const first = await collect(adapter, options(sessionId, [
+      { role: 'user', content: [{ type: 'image', attachment: pngRef }] },
+    ]))
+    const firstText = first.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+    assert.equal(firstText, `images:image/png:${Buffer.from(pngBytes).toString('base64')}`)
+    assert.equal(reads.length, 1)
+    assert.deepEqual(reads[0].target, { width: 100, height: 80, maxBytes: 4 })
+
+    const second = await collect(adapter, options(sessionId, [
+      { role: 'user', content: [{ type: 'image', attachment: pngRef, offloaded: true }] },
+      { role: 'assistant', content: [{ type: 'text', text: firstText }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'compare with this' },
+          { type: 'image', attachment: jpgRef },
+          { type: 'text', text: 'please explain' },
+        ],
+      },
+    ]))
+    const secondText = second.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+    assert.equal(secondText, `images:image/jpeg:${Buffer.from(jpgBytes).toString('base64')}|compare with this\nplease explain`)
+    assert.equal(reads.length, 2)
+
+    const sent = (await readFile(promptJsonLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(sent[0], [{ type: 'image', mimeType: 'image/png', data: Buffer.from(pngBytes).toString('base64') }])
+    assert.deepEqual(sent[1], [
+      { type: 'text', text: 'compare with this' },
+      { type: 'image', mimeType: 'image/jpeg', data: Buffer.from(jpgBytes).toString('base64') },
+      { type: 'text', text: 'please explain' },
+    ])
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+})
+
+test('rejects unreadable or oversized images without corrupting the session binding', async () => {
+  let failRead = true
+  const oversized = new Uint8Array(16 * 1024 * 1024)
+  const tiny = new Uint8Array([1, 2, 3])
+  const attachments = {
+    async readImageRequest(ref) {
+      if (failRead) throw new Error('ENOENT')
+      const data = ref.attachmentId === 'sha256:hugehuge' ? oversized : tiny
+      return {
+        variantId: `variant:${ref.attachmentId}`,
+        attachment: ref,
+        data,
+        mediaType: ref.mediaType,
+        bytes: data.byteLength,
+        width: ref.width,
+        height: ref.height,
+      }
+    },
+  }
+  const smallRef = { attachmentId: 'sha256:smallimg', mediaType: 'image/png', bytes: 3, width: 10, height: 10 }
+  const hugeRef = { attachmentId: 'sha256:hugehuge', mediaType: 'image/png', bytes: oversized.byteLength, width: 4000, height: 3000 }
+  const { cwd, adapter, sessionId } = await fixture({}, undefined, attachments)
+  try {
+    await assert.rejects(() => collect(adapter, options(sessionId, [
+      { role: 'user', content: [{ type: 'image', attachment: smallRef }] },
+    ])), error => error.code === 'ACP_ATTACHMENT_READ_FAILED')
+
+    failRead = false
+    await assert.rejects(() => collect(adapter, options(sessionId, [
+      { role: 'user', content: [{ type: 'image', attachment: hugeRef }] },
+    ])), error => error.code === 'ACP_IMAGE_TOO_LARGE')
+
+    const recovered = await collect(adapter, options(sessionId, [
+      { role: 'user', content: [{ type: 'image', attachment: smallRef }] },
+    ]))
+    assert(recovered.some(chunk => chunk.type === 'text-delta' && chunk.text.includes('image/png:')))
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+})
+
+test('summarizes image attachments as text in title Utility Sessions without sending raw image bytes', async () => {
+  const { cwd, promptJsonLog, adapter, sessionId } = await fixture({ generateTitle: true }, undefined, {
+    readImageRequest: async () => { throw new Error('Utility requests must not read image bytes') },
+  })
+  try {
+    const chunks = await collect(adapter, options(sessionId, [
+      {
+        role: 'user',
+        content: [{
+          type: 'image',
+          attachment: { attachmentId: 'sha256:12345678', mediaType: 'image/png', bytes: 1024, width: 640, height: 480, name: 'diagram.png' },
+        }],
+      },
+    ], { purpose: 'session-title' }))
+    assert(chunks.some(chunk => chunk.type === 'text-delta'))
+    const sent = JSON.parse((await readFile(promptJsonLog, 'utf8')).trim())
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].type, 'text')
+    assert(sent[0].text.includes('[image: diagram.png (640x480, image/png)]'))
+  } finally {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
   }
 })

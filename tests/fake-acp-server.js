@@ -31,10 +31,19 @@ reader.on('line', line => {
   }
   const { id } = request
   if (request.method === 'initialize') {
+    if (process.env.FAKE_AGY_INITIALIZE_LOG) appendFileSync(process.env.FAKE_AGY_INITIALIZE_LOG, JSON.stringify(request.params))
     return write({ jsonrpc: '2.0', id, result: {
       protocolVersion: 1,
       agentInfo: { name: 'Fake Antigravity', version: '1.0.0' },
-      agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {} } },
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: {
+          image: process.env.FAKE_AGY_DISABLE_IMAGE !== '1',
+          audio: false,
+          embeddedContext: true,
+        },
+        sessionCapabilities: { list: {}, resume: {} },
+      },
     } })
   }
   if (request.method === 'session/new' || request.method === 'session/resume') {
@@ -46,13 +55,16 @@ reader.on('line', line => {
     return write({ jsonrpc: '2.0', id, result: { configOptions: structuredClone(options) } })
   }
   if (request.method === 'session/prompt') {
-    const text = request.params.prompt[0].text
+    const blocks = request.params.prompt
+    const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
+    const images = blocks.filter(block => block.type === 'image')
     const respond = result => {
       pending.delete(request.params.sessionId)
       write({ jsonrpc: '2.0', id, result })
     }
     pending.set(request.params.sessionId, respond)
     if (process.env.FAKE_AGY_PROMPT_LOG) appendFileSync(process.env.FAKE_AGY_PROMPT_LOG, `${text}\n---\n`)
+    if (process.env.FAKE_AGY_PROMPT_JSON_LOG) appendFileSync(process.env.FAKE_AGY_PROMPT_JSON_LOG, `${JSON.stringify(blocks)}\n`)
     if (text.includes('permission')) {
       permissionResponse = () => {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'allowed' } })
@@ -64,6 +76,12 @@ reader.on('line', line => {
         options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow once' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
       } })
       return
+    }
+    if (images.length) {
+      const summary = images.map(block => `${block.mimeType}:${block.data}`).join(',')
+      const responseText = text ? `images:${summary}|${text}` : `images:${summary}`
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: responseText } })
+      return respond({ stopReason: 'end_turn' })
     }
     if (text.includes('remember')) remembered.set('token', 'NATIVE_OCEAN_42')
     const responseText = text.includes('what token') ? remembered.get('token') : text.includes('second') ? 'second response' : 'first response'

@@ -14,6 +14,7 @@ export class NativeAcpSession {
     this.sessionId = session.sessionId
     this.cwd = cwd
     this.configOptions = session.configOptions ?? []
+    this.promptCapabilities = process.promptCapabilities
     this.process = process
     this.disconnected = undefined
     this.activeUpdate = undefined
@@ -85,7 +86,7 @@ export class NativeAcpSession {
     }
   }
 
-  async *prompt(text, signal) {
+  async *prompt(input, signal) {
     if (!this.process) throw new Error('Antigravity process is unavailable')
     if (this.promptSignal) throw new Error('Antigravity prompt is already running')
     const mapper = new EventMapper()
@@ -100,7 +101,7 @@ export class NativeAcpSession {
       queue.push(...mapper.update(params.update))
       wake?.()
     }
-    const pending = this.process.prompt(this.sessionId, text, signal).then(
+    const pending = this.process.prompt(this.sessionId, input, signal).then(
       result => {
         stop = result.stopReason
         done = true
