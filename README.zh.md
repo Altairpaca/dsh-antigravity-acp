@@ -42,7 +42,7 @@ dsh plugin --profile desktop add dsh-antigravity-native
 
 ## 历史与工具
 
-DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用。权限请求使用 DSH 的审批服务，每次最多只允许一个匹配操作。
+DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块；agy 返回的 Markdown `file://` 链接、图片、自动链接与引用定义（代码块和行内代码之外）会在流式输出中改写为带 `#L...` 行号的本地文件路径，使 DSH 可直接跳转并在侧边栏预览。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用。权限请求使用 DSH 的审批服务，每次最多只允许一个匹配操作。
 
 重复重试、历史编辑、分叉、重生成和 DSH Compaction 都会被拒绝，避免重新执行结果不确定的任务。标题生成使用独立的 agy Utility Session。关闭 `generateTitle` 后，插件会在创建该 Session 前拒绝 Antigravity 标题请求，DSH 保留回退标题；标题服务可能在 Host 日志中记录这次被拒绝的自动请求。ACP 初始化报告真实的 `dsh-antigravity-native` 包名和版本，不会冒充 Zed 或其他编辑器。
 

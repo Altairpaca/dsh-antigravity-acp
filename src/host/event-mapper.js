@@ -1,10 +1,13 @@
+import { MarkdownFileLinkRewriter } from './file-links.js'
+
 export class EventMapper {
   constructor() {
     this.blocks = new Map()
   }
 
   get hasText() {
-    return Boolean(this.blocks.get('text')?.text)
+    const block = this.blocks.get('text')
+    return Boolean(block && (block.text || block.rewriter.hasPending))
   }
 
   update(update) {
@@ -14,23 +17,37 @@ export class EventMapper {
     const chunks = []
     let block = this.blocks.get(type)
     if (!block) {
-      block = { index: this.blocks.size, text: '' }
+      block = { index: this.blocks.size, text: '', rewriter: new MarkdownFileLinkRewriter() }
       this.blocks.set(type, block)
       chunks.push({ type: 'block-start', index: block.index, blockType: type })
     }
-    block.text += update.content.text
-    chunks.push(type === 'text'
-      ? { type: 'text-delta', index: block.index, text: update.content.text }
-      : { type: 'reasoning-delta', index: block.index, text: update.content.text })
+    const text = block.rewriter.push(update.content.text)
+    if (text) {
+      block.text += text
+      chunks.push(type === 'text'
+        ? { type: 'text-delta', index: block.index, text }
+        : { type: 'reasoning-delta', index: block.index, text })
+    }
     return chunks
   }
 
   end() {
-    return [...this.blocks].map(([type, block]) => ({
-      type: 'block-end',
-      index: block.index,
-      block: { type, text: block.text },
-    }))
+    const chunks = []
+    for (const [type, block] of this.blocks) {
+      const tail = block.rewriter.flush()
+      if (tail) {
+        block.text += tail
+        chunks.push(type === 'text'
+          ? { type: 'text-delta', index: block.index, text: tail }
+          : { type: 'reasoning-delta', index: block.index, text: tail })
+      }
+      chunks.push({
+        type: 'block-end',
+        index: block.index,
+        block: { type, text: block.text },
+      })
+    }
+    return chunks
   }
 }
 
