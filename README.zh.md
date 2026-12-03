@@ -42,9 +42,15 @@ dsh plugin --profile desktop add dsh-antigravity-native
 
 ## 历史与工具
 
-DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块；agy 返回的 Markdown `file://` 链接、图片、自动链接与引用定义（代码块和行内代码之外）会在流式输出中改写为带 `#L...` 行号的本地文件路径，使 DSH 可直接跳转并在侧边栏预览。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用。权限请求使用 DSH 的审批服务，每次最多只允许一个匹配操作。
+DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块；agy 返回的 Markdown `file://` 链接、图片、自动链接与引用定义（代码块和行内代码之外）会在流式输出中改写为带 `#L...` 行号的本地文件路径，使 DSH 可直接跳转并在侧边栏预览。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用。权限请求交给 DSH 审批服务。要看到审批卡片，请选择审批策略为 `ask` 的 DSH 预设。拒绝时，如果 agy 提供 `reject_once` 就选择它。停止生成时会取消 ACP 请求。对话只展示 agy 发回的思考文本，已记录 Antigravity 模型路由的失败尝试也会显示可展开的思考行。
 
 重复重试、历史编辑、分叉、重生成和 DSH Compaction 都会被拒绝，避免重新执行结果不确定的任务。标题生成使用独立的 agy Utility Session。关闭 `generateTitle` 后，插件会在创建该 Session 前拒绝 Antigravity 标题请求，DSH 保留回退标题；标题服务可能在 Host 日志中记录这次被拒绝的自动请求。ACP 初始化报告真实的 `dsh-antigravity-native` 包名和版本，不会冒充 Zed 或其他编辑器。
+
+### DSH 原生子代理
+
+在 **设置 → Antigravity → DSH 原生子代理模型** 填写 DSH 中已配置的 `provider/model`，模型 ID 可以含 `/`。留空时关闭此功能。启用后，Antigravity 可以将任务交给这个 DSH 模型，调用会消耗该提供方的配额。DSH Host 需只监听本机，并启用原生 `spawn` 后端和会话持久化。
+
+让 Antigravity 使用 `dsh_subagents` MCP 工具。它可以在当前工作区派发子代理、查询结果，并在子代理结束后向同一个子代理发送后续消息。子代理的活动会显示在 DSH 子代理树里。工具句柄在当前 agy 连接内有效。插件重载、重连或修改设置时会创建新的桥接，原子会话仍留在 DSH 中。
 
 ## 偏好设置
 
@@ -63,6 +69,7 @@ DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文�
 | `discoveryWorkspace` | — | 可选的模型发现与 Utility 请求工作区。未设置时使用 DSH 进程工作目录；普通 agy Session 始终使用对应 DSH Session 的工作区。标题关闭时编辑器锁定，但已保存路径仍然生效 |
 | `sandbox` | `true` | 向 `agy acp` 传递 `--sandbox` |
 | `allowNonLocalhost` | `false` | 当 Host 的 Web 监听地址超出回环地址时，允许模型发现和对话请求 |
+| `subagentRoute` | — | agy 通过原生 `spawn` 派发子代理时可用的 DSH `provider/model` |
 | `requestTimeoutMs` | `30000` | ACP 初始化和模型配置的超时时间 |
 | `stopGraceMs` | `5000` | 终止托管进程前等待 EOF 的宽限时间 |
 | `contextWindow` | `110000` | 提供给 DSH 的保守路由元数据 |

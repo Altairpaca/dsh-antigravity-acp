@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
@@ -10,7 +11,7 @@ import { AntigravityNativeAdapter, PROVIDER } from '../src/host/adapter.js'
 import { resolveConfig } from '../src/host/config.js'
 import { TestSubprocessRuntime } from './runtime.js'
 
-const fakeServer = new URL('./fake-acp-server.js', import.meta.url).pathname
+const fakeServer = fileURLToPath(new URL('./fake-acp-server.js', import.meta.url))
 
 class MemoryStore {
   constructor() { this.values = new Map() }

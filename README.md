@@ -42,9 +42,15 @@ The first prompt creates an agy Session in the DSH Session's current working dir
 
 ## History and tools
 
-DSH stores the messages needed for native Chat. Antigravity independently owns the model context and tool history. Only new user messages are forwarded; prior DSH history, system prompts, and DSH tool declarations are not sent to agy. ACP text and reasoning blocks become ordinary DSH stream chunks, and Markdown `file://` links, images, autolinks, and reference definitions emitted by agy (outside fenced code blocks and inline code) are rewritten in-stream to local filesystem paths with `#L...` line ranges so DSH opens them in preview. ACP tool notifications are not re-executed or duplicated as DSH tool calls. Permission requests use DSH's approval service and allow only one matching action.
+DSH stores the messages needed for native Chat. Antigravity independently owns the model context and tool history. Only new user messages are forwarded; prior DSH history, system prompts, and DSH tool declarations are not sent to agy. ACP text and reasoning blocks become ordinary DSH stream chunks, and Markdown `file://` links, images, autolinks, and reference definitions emitted by agy (outside fenced code blocks and inline code) are rewritten in-stream to local filesystem paths with `#L...` line ranges so DSH opens them in preview. ACP tool notifications are not re-executed or duplicated as DSH tool calls. Permission requests use DSH's approval service. Use a DSH preset with approval set to `ask` to see a permission card. A denial selects `reject_once` when offered by agy. Stop cancels the ACP prompt. Chat shows reasoning exposed by agy, including a collapsed row for failed attempts with a recorded Antigravity route.
 
 Duplicate retries, history edits, forks, regeneration, and DSH compaction are rejected instead of replaying an uncertain task. Title generation uses an independent agy Utility Session. When `generateTitle` is off, the plugin declines Antigravity title requests before starting that session and DSH retains its fallback title; the title service may record the declined automatic request in Host logs. ACP initialization reports the real `dsh-antigravity-native` package name and version, not Zed or another editor identity.
+
+### Native DSH subagents
+
+In **Settings → Antigravity**, set **Native DSH subagent model** to an exact DSH `provider/model` (model IDs may contain `/`). Leave it blank to disable the tools. This setting grants Antigravity access to the configured DSH model for delegated tasks and may incur usage with that provider. The DSH Host must be local and have its native `spawn` backend and Session persistence enabled.
+
+Ask Antigravity to use the `dsh_subagents` MCP tools. It can start a child in the current DSH workspace, check its result, and send the same child a follow-up after it settles. Child activity appears in DSH's subagent tree. Tool handles remain available while the agy connection stays open. A plugin reload, reconnect, or settings change creates a new bridge. The child Sessions remain in DSH.
 
 ## Preferences
 
@@ -63,6 +69,7 @@ The `discoveryWorkspace` editor is enabled while title generation is on. Turning
 | `discoveryWorkspace` | — | Optional workspace for model discovery and utility requests; when unset, the DSH process working directory is used. Ordinary agy Sessions always use their own DSH Session workspace. The settings editor is locked while titles are off, but a saved path remains effective |
 | `sandbox` | `true` | Pass `--sandbox` to `agy acp` |
 | `allowNonLocalhost` | `false` | Allow model discovery and prompts when the Host's Web listener binds beyond a loopback address |
+| `subagentRoute` | — | DSH `provider/model` that agy may use to delegate to the native `spawn` backend |
 | `requestTimeoutMs` | `30000` | ACP setup and model configuration deadline |
 | `stopGraceMs` | `5000` | EOF grace before managed process termination |
 | `contextWindow` | `110000` | Conservative route metadata used by DSH |

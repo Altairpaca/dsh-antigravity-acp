@@ -20,7 +20,7 @@ const update = update => write({ jsonrpc: '2.0', method: 'session/update', param
 reader.on('line', line => {
   const request = JSON.parse(line)
   if (request.id === 'permission-1') {
-    permissionResponse?.()
+    permissionResponse?.(request.result?.outcome)
     return
   }
   if (!request.method) return
@@ -66,8 +66,13 @@ reader.on('line', line => {
     if (process.env.FAKE_AGY_PROMPT_LOG) appendFileSync(process.env.FAKE_AGY_PROMPT_LOG, `${text}\n---\n`)
     if (process.env.FAKE_AGY_PROMPT_JSON_LOG) appendFileSync(process.env.FAKE_AGY_PROMPT_JSON_LOG, `${JSON.stringify(blocks)}\n`)
     if (text.includes('permission')) {
-      permissionResponse = () => {
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'allowed' } })
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Considering the requested action.' } })
+      permissionResponse = outcome => {
+        if (outcome?.outcome !== 'selected') return respond({ stopReason: 'cancelled' })
+        const denied = outcome.optionId === 'deny'
+        if (!denied || !text.includes('no reply')) {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: denied ? 'skipped denied action' : 'allowed' } })
+        }
         respond({ stopReason: 'end_turn' })
       }
       write({ jsonrpc: '2.0', id: 'permission-1', method: 'session/request_permission', params: {

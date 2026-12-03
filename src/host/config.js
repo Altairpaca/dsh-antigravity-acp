@@ -6,6 +6,7 @@ export const Config = z.object({
   discoveryWorkspace: z.string().volatile(),
   sandbox: z.boolean().default(true).volatile(),
   allowNonLocalhost: z.boolean().default(false).volatile(),
+  subagentRoute: z.string().volatile(),
   requestTimeoutMs: z.natural().default(30000).volatile(),
   stopGraceMs: z.natural().default(5000).volatile(),
   contextWindow: z.natural().default(110000).volatile(),
@@ -14,7 +15,7 @@ export const Config = z.object({
 
 const configKeys = [
   'generateTitle', 'binaryPath', 'discoveryWorkspace', 'sandbox', 'allowNonLocalhost',
-  'requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes',
+  'subagentRoute', 'requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes',
 ]
 const numericKeys = new Set(['requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes'])
 
@@ -36,9 +37,19 @@ function validateField(key, value) {
   if (key === 'binaryPath' && (typeof value !== 'string' || !value.trim())) {
     throw new Error('binaryPath must not be empty')
   }
+  if (key === 'subagentRoute' && value !== undefined) parseSubagentRoute(value)
   if (key === 'discoveryWorkspace' && value !== undefined && (typeof value !== 'string' || !value.trim())) {
     throw new Error('discoveryWorkspace must not be empty when configured')
   }
+}
+
+export function parseSubagentRoute(value) {
+  if (value === undefined) return undefined
+  const match = typeof value === 'string' && /^([\w.-]+)\/([^\s]+)$/.exec(value)
+  if (!match || /antigravity|(^|[-_.])agy($|[-_.])/i.test(match[1])) {
+    throw new Error('subagentRoute must be a non-Antigravity DSH provider/model')
+  }
+  return { provider: match[1], model: match[2] }
 }
 
 export function resolveConfig(input = {}) {

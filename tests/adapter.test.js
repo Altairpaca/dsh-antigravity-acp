@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { AntigravityNativeAdapter, PROVIDER } from '../src/host/adapter.js'
 import { resolveConfig } from '../src/host/config.js'
 import { TestSubprocessRuntime } from './runtime.js'
 
-const fakeServer = new URL('./fake-acp-server.js', import.meta.url).pathname
+const fakeServer = fileURLToPath(new URL('./fake-acp-server.js', import.meta.url))
 
 class MemoryStore {
   constructor() { this.values = new Map() }
@@ -16,7 +17,7 @@ class MemoryStore {
   async close() {}
 }
 
-async function fixture(overrides = {}, deploymentHost, attachments) {
+async function fixture(overrides = {}, deploymentHost, attachments, approval) {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-antigravity-native-test-'))
   const promptLog = join(cwd, 'prompts.log')
   const promptJsonLog = join(cwd, 'prompts.jsonl')
@@ -32,6 +33,7 @@ async function fixture(overrides = {}, deploymentHost, attachments) {
     get: name => {
       if (name === 'webServer' && deploymentHost !== undefined) return { host: deploymentHost }
       if (name === 'attachments') return attachments
+      if (name === 'approval') return approval
       return undefined
     },
   }
@@ -86,6 +88,74 @@ test('registers native model metadata and streams append-only follow-ups', async
     await rm(cwd, { recursive: true, force: true })
     delete process.env.FAKE_AGY_PROMPT_LOG
   }
+})
+
+test('a rejected tool permission denies the action without cancelling the ACP prompt', async t => {
+  const { cwd, adapter, sessionId } = await fixture({}, undefined, undefined, {
+    request: async () => 'rejected',
+  })
+  t.after(async () => {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  })
+  const chunks = await collect(adapter, options(sessionId, [
+    { role: 'user', content: [{ type: 'text', text: 'request permission' }] },
+  ]))
+  assert(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === 'skipped denied action'))
+  assert(chunks.some(chunk => chunk.type === 'block-end' && chunk.block.type === 'reasoning'
+    && chunk.block.text === 'Considering the requested action.'))
+  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+})
+
+test('a denial without a reply reports a permission error and keeps streamed thinking', async t => {
+  const { cwd, adapter, sessionId } = await fixture({}, undefined, undefined, {
+    request: async () => 'rejected',
+  })
+  t.after(async () => {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  })
+  const chunks = await collect(adapter, options(sessionId, [
+    { role: 'user', content: [{ type: 'text', text: 'request permission with no reply' }] },
+  ]))
+  assert(chunks.some(chunk => chunk.type === 'reasoning-delta'))
+  assert.equal(chunks.at(-1).reason.kind, 'error')
+  assert.equal(chunks.at(-1).reason.failure.code, 'ACP_PERMISSION_DENIED')
+})
+
+test('stopping a pending permission sends session/cancel and allows a new human turn', async t => {
+  const asked = Promise.withResolvers()
+  const { cwd, adapter, sessionId } = await fixture({}, undefined, undefined, {
+    request: ({ signal }) => {
+      asked.resolve()
+      return new Promise(resolve => signal.addEventListener('abort', () => resolve('cancelled'), { once: true }))
+    },
+  })
+  const log = join(cwd, 'methods.log')
+  process.env.FAKE_AGY_LOG = log
+  t.after(async () => {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_LOG
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  })
+  const controller = new AbortController()
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'request permission' }] }]
+  const turn = assert.rejects(collect(adapter, options(sessionId, messages, { signal: controller.signal })), /cancelled|interrupted/i)
+  await asked.promise
+  controller.abort()
+  await turn
+  assert.equal((await readFile(log, 'utf8')).split('\n').filter(method => method === 'session/cancel').length, 1)
+  const followup = await collect(adapter, options(sessionId, [...messages,
+    { role: 'user', content: [{ type: 'text', text: 'second message' }] },
+  ]))
+  assert(followup.some(chunk => chunk.type === 'text-delta' && chunk.text === 'second response'))
+  assert.match(await readFile(log, 'utf8'), /session\/resume/)
 })
 
 test('rejects compaction and diverged history without calling a model', async () => {

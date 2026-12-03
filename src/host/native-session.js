@@ -6,7 +6,7 @@ const cancelledPermission = { outcome: { outcome: 'cancelled' } }
 
 /** One persistent agy session bound to a native DSH Session. */
 export class NativeAcpSession {
-  constructor({ runtime, config, agent, approval, session, process, cwd }) {
+  constructor({ runtime, config, agent, approval, session, process, cwd, bridge }) {
     this.runtime = runtime
     this.config = config
     this.agent = agent
@@ -16,27 +16,36 @@ export class NativeAcpSession {
     this.configOptions = session.configOptions ?? []
     this.promptCapabilities = process.promptCapabilities
     this.process = process
+    this.bridge = bridge
     this.disconnected = undefined
     this.activeUpdate = undefined
   }
 
-  static async start({ runtime, config, agent, approval, cwd, sessionId }) {
+  static async start({ runtime, config, agent, approval, cwd, sessionId, bridge }) {
     let session
-    const process = await AcpProcess.start({
-      runtime,
-      config,
-      cwd,
-      onUpdate: params => session?.handleUpdate(params),
-      onPermission: params => session ? session.onPermission(params) : cancelledPermission,
-      onExit: () => {
-        if (session) session.disconnected = new Error('Antigravity disconnected')
-      },
-    })
-    const response = sessionId
-      ? await process.resumeSession(sessionId, cwd)
-      : await process.newSession(cwd)
-    session = new NativeAcpSession({ runtime, config, agent, approval, session: response, process, cwd })
-    return session
+    let process
+    try {
+      process = await AcpProcess.start({
+        runtime,
+        config,
+        cwd,
+        onUpdate: params => session?.handleUpdate(params),
+        onPermission: params => session ? session.onPermission(params) : cancelledPermission,
+        onExit: () => {
+          if (session) session.disconnected = new Error('Antigravity disconnected')
+          void bridge?.close().catch(() => {})
+        },
+      })
+      const mcpServers = bridge ? [bridge.mcpServer] : []
+      const response = sessionId
+        ? await process.resumeSession(sessionId, cwd, mcpServers)
+        : await process.newSession(cwd, mcpServers)
+      session = new NativeAcpSession({ runtime, config, agent, approval, session: response, process, cwd, bridge })
+      return session
+    } catch (error) {
+      await Promise.allSettled([process?.dispose(), bridge?.close()])
+      throw error
+    }
   }
 
   handleUpdate(params) {
@@ -44,19 +53,23 @@ export class NativeAcpSession {
   }
 
   async onPermission(request) {
-    if (!this.approval) return cancelledPermission
+    const update = this.activeUpdate
+    const signal = this.promptSignal
+    if (!update || request.sessionId !== this.sessionId || signal?.aborted) return cancelledPermission
     try {
-      const outcome = await this.approval.request({
+      const outcome = await this.approval?.request({
         agent: this.agent,
         toolName: request.toolCall.kind || 'antigravity',
         callId: request.toolCall.toolCallId,
         reason: request.toolCall.title,
-        signal: this.promptSignal,
+        signal,
       })
-      if (outcome === 'allowed-once') {
-        const allow = request.options.find(option => option.kind === 'allow_once')
-        if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
-      }
+      if (this.activeUpdate !== update || signal?.aborted) return cancelledPermission
+      const denied = outcome === 'rejected' || outcome === 'unavailable' || outcome === undefined
+      if (denied) this.permissionDenied = true
+      const kind = outcome === 'allowed-once' ? 'allow_once' : denied ? 'reject_once' : undefined
+      const option = kind && request.options.find(option => option.kind === kind)
+      if (option) return { outcome: { outcome: 'selected', optionId: option.optionId } }
     } catch {
       return cancelledPermission
     }
@@ -88,7 +101,8 @@ export class NativeAcpSession {
 
   async *prompt(input, signal) {
     if (!this.process) throw new Error('Antigravity process is unavailable')
-    if (this.promptSignal) throw new Error('Antigravity prompt is already running')
+    if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
+    const endBridgePrompt = this.bridge?.beginPrompt(signal)
     const mapper = new EventMapper()
     const queue = []
     let wake
@@ -96,6 +110,7 @@ export class NativeAcpSession {
     let stop = ''
     let failure
     this.promptSignal = signal
+    this.permissionDenied = false
     this.activeUpdate = params => {
       if (params.sessionId !== this.sessionId || done) return
       queue.push(...mapper.update(params.update))
@@ -127,13 +142,22 @@ export class NativeAcpSession {
       }
       if (failure) throw failure
       await pending
-      if (!mapper.hasText && stop === 'end_turn') throw new Error('Antigravity returned an empty response')
       yield* mapper.end()
-      yield { type: 'finish', reason: finishReason(stop) }
+      let reason = finishReason(stop)
+      if (!mapper.hasText && this.permissionDenied && (stop === 'end_turn' || stop === 'cancelled')) {
+        reason = { kind: 'error', failure: {
+          code: 'ACP_PERMISSION_DENIED',
+          message: 'DSH denied an Antigravity tool request and agy ended without a reply. Use a DSH preset with approval set to ask to review permission requests.',
+        } }
+      } else if (!mapper.hasText && stop === 'end_turn') {
+        reason = { kind: 'error', failure: { code: 'ACP_EMPTY_RESPONSE', message: 'Antigravity returned an empty response.' } }
+      }
+      yield { type: 'finish', reason }
     } finally {
       this.activeUpdate = undefined
       this.promptSignal = undefined
-      if (!done) {
+      endBridgePrompt?.()
+      if (!done || signal?.aborted) {
         const process = this.process
         if (process) {
           await process.cancel(this.sessionId).catch(error => { this.disconnected ??= error })
@@ -146,6 +170,6 @@ export class NativeAcpSession {
   async close() {
     const process = this.process
     this.process = undefined
-    if (process) await process.dispose()
+    await Promise.all([process?.dispose(), this.bridge?.close()])
   }
 }

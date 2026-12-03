@@ -108,14 +108,14 @@ export class AcpProcess {
     }
   }
 
-  newSession(cwd) {
-    return this.#request(methods.agent.session.new, { cwd, mcpServers: [] }, this.#config.requestTimeoutMs)
+  newSession(cwd, mcpServers = []) {
+    return this.#request(methods.agent.session.new, { cwd, mcpServers }, this.#config.requestTimeoutMs)
   }
 
-  resumeSession(sessionId, cwd) {
+  resumeSession(sessionId, cwd, mcpServers = []) {
     return this.#request(
       methods.agent.session.resume,
-      { sessionId, cwd, mcpServers: [] },
+      { sessionId, cwd, mcpServers },
       this.#config.requestTimeoutMs,
     )
   }

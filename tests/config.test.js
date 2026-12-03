@@ -20,7 +20,7 @@ test('honors an explicit discoveryWorkspace and rejects a blank override', () =>
 test('exposes every preference as a live-editable volatile field', () => {
   const keys = [
     'generateTitle', 'binaryPath', 'discoveryWorkspace', 'sandbox', 'allowNonLocalhost',
-    'requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes',
+    'subagentRoute', 'requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes',
   ]
   assert.deepEqual(Object.keys(Config.dict).sort(), keys.sort())
   for (const key of keys) assert.equal(Config.dict[key].meta.volatile, true, `${key} must be volatile`)
@@ -33,6 +33,7 @@ test('keeps Loader-owned references and reads their current validated values', (
     discoveryWorkspace: undefined,
     sandbox: true,
     allowNonLocalhost: false,
+    subagentRoute: undefined,
     requestTimeoutMs: 30000,
     stopGraceMs: 5000,
     contextWindow: 110000,
