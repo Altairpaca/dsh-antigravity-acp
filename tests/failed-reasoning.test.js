@@ -29,8 +29,10 @@ function fixture() {
     locale: { bind: () => key => key === 'failedReasoning' ? 'Antigravity 中断前的思考' : key },
     effect: () => {},
     inject: (services, init) => {
-      assert.deepEqual([...services], ['uiConversation'])
-      init(childScope)
+      if (services.includes('uiConversation')) {
+        assert.deepEqual([...services], ['uiConversation'])
+        init(childScope)
+      }
     },
   })
   const [route, attempt] = definitions

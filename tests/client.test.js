@@ -333,3 +333,291 @@ test('enabling title generation requires confirmation before staging a save', as
   assert.deepEqual([...calls[0].ops.map(op => op.path[0])], ['generateTitle'])
   assert.equal(calls[0].ops[0].value, true)
 })
+
+async function loadClientWithEffects() {
+  let definition
+  const source = await readFile(new URL('../src/client/index.js', import.meta.url), 'utf8')
+  vm.runInNewContext(source, {
+    window: { __ModuleLoader__: { load: value => { definition = value } } },
+  })
+  const hooks = []
+  const effects = []
+  let hookIndex = 0
+  const React = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: props ?? {},
+      children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false),
+    }),
+    useState: initial => {
+      const index = hookIndex++
+      if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial
+      return [hooks[index], value => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value }]
+    },
+    useRef: initial => ({ current: initial }),
+    useEffect: (fn, deps) => {
+      const index = hookIndex++
+      const prev = hooks[index]
+      const changed = !prev || !deps || deps.some((dep, i) => dep !== prev.deps?.[i])
+      if (changed) {
+        hooks[index] = { deps, cleanup: prev?.cleanup }
+        effects.push({ index, fn })
+      }
+    },
+  }
+  const ReactDOM = { createPortal: (node, container) => ({ node, container }) }
+  const entry = definition.factory(name => {
+    if (name === 'react-dom') return ReactDOM
+    if (name !== 'react') throw new Error(`Unexpected module request: ${name}`)
+    return React
+  })
+  return {
+    plugin: entry,
+    beginRender: () => { hookIndex = 0 },
+    flushEffects: () => {
+      while (effects.length > 0) {
+        const next = effects.shift()
+        hooks[next.index].cleanup?.()
+        hooks[next.index].cleanup = next.fn()
+      }
+    },
+  }
+}
+
+test('subagentRoute renders a filtered dropdown catalog, supports refresh/fallback, and falls back to text input', async () => {
+  // 1. Without remote service, renders plain text input for backwards compatibility.
+  {
+    const { plugin, beginRender, flushEffects } = await loadClientWithEffects()
+    let registration
+    const form = { mutate: async () => true }
+    plugin.apply({
+      locale: { register: () => () => {}, bind: () => key => key },
+      configForms: { get: () => form },
+      slots: {
+        inject: (_name, register) => register(),
+        register: (options, component) => { registration = { ...options, component }; return () => {} },
+      },
+      effect: effect => effect(),
+      inject: () => {},
+    })
+    const render = mountEditor(registration, { beginRender })
+    const tree = render()
+    const field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    const rendered = field.type(field.props)
+    flushEffects()
+    const input = find(rendered, node => node.type === 'input' && node.props?.id === 'antigravity-subagentRoute')
+    assert(input, 'Missing remote catalog must render a plain text input')
+    assert.equal(find(rendered, node => node.type === 'select'), undefined)
+  }
+
+  // 2. With remote.session.modelCatalog, renders filtered dropdown, saves selected/unset, and handles manual toggle.
+  {
+    const { plugin, beginRender, flushEffects } = await loadClientWithEffects()
+    let registration
+    const calls = []
+    const listeners = new Map()
+    let catalogCallCount = 0
+    const responses = [
+      {
+        ok: true,
+        value: {
+          groups: [
+            {
+              id: 'antigravity-native',
+              name: 'Antigravity',
+              models: [{ id: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+            },
+            {
+              id: 'my-agy',
+              name: 'Custom AGY',
+              models: [{ id: 'agy-1', name: 'AGY 1' }],
+            },
+            {
+              id: 'deepseek',
+              name: 'DeepSeek',
+              models: [
+                { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+                { id: 'deepseek-reasoner', name: 'deepseek-reasoner' },
+              ],
+            },
+          ],
+          failures: [{ id: 'openai', name: 'OpenAI', message: 'timeout' }],
+        },
+      },
+      {
+        ok: true,
+        value: {
+          groups: [
+            {
+              id: 'deepseek',
+              name: 'DeepSeek',
+              models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+            },
+            {
+              id: 'openai',
+              name: 'OpenAI',
+              models: [{ id: 'gpt-5', name: 'GPT-5' }],
+            },
+          ],
+          failures: [],
+        },
+      },
+    ]
+    const form = {
+      mutate: async (ops, revision) => { calls.push({ ops, revision }); return true },
+    }
+    const remote = {
+      session: {
+        modelCatalog: async () => responses[Math.min(catalogCallCount++, responses.length - 1)],
+      },
+      $on: (event, handler) => {
+        if (!listeners.has(event)) listeners.set(event, new Set())
+        listeners.get(event).add(handler)
+        return () => { listeners.get(event)?.delete(handler) }
+      },
+    }
+    const childScope = { remote, effect: effect => effect() }
+    plugin.apply({
+      locale: { register: () => () => {}, bind: () => key => key },
+      configForms: { get: () => form },
+      slots: {
+        inject: (_name, register) => register(),
+        register: (options, component) => { registration = { ...options, component }; return () => {} },
+      },
+      effect: effect => effect(),
+      inject: (services, init) => {
+        if (services.includes('remote.session')) init(childScope)
+      },
+    })
+
+    const render = mountEditor(registration, { beginRender }, {
+      ...acceptedValue,
+      subagentRoute: 'openai/gpt-4.1',
+    })
+    let tree = render()
+    let field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    let rendered = field.type(field.props)
+    flushEffects()
+    await new Promise(resolve => setImmediate(resolve))
+
+    tree = render()
+    field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    rendered = field.type(field.props)
+
+    const select = find(rendered, node => node.type === 'select' && node.props?.id === 'antigravity-subagentRoute')
+    assert(select, 'Should render a select dropdown when remote catalog is available')
+    assert.equal(select.props.value, 'openai/gpt-4.1')
+
+    // Antigravity/agy providers must be excluded; retained unavailable route stays selectable.
+    assert.equal(find(select, node => node.type === 'optgroup' && node.props?.label === 'Antigravity'), undefined)
+    assert.equal(find(select, node => node.type === 'optgroup' && node.props?.label === 'Custom AGY'), undefined)
+    const retainedOption = find(select, node => node.type === 'option' && node.props?.value === 'openai/gpt-4.1')
+    assert.equal(retainedOption.children[0], 'openai/gpt-4.1subagentRouteUnavailableSuffix')
+    const dsOption = find(select, node => node.type === 'option' && node.props?.value === 'deepseek/deepseek-chat')
+    assert.equal(dsOption.children[0], 'DeepSeek Chat (deepseek-chat)')
+    const partialHint = find(rendered, node => node.type === 'p')
+    assert.equal(partialHint.children[0], 'subagentRouteHint subagentRoutePartial')
+
+    // Refresh via llm/adapters-updated brings in OpenAI.
+    for (const handler of listeners.get('llm/adapters-updated') ?? []) handler()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = render()
+    field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    rendered = field.type(field.props)
+    const selectAfterRefresh = find(rendered, node => node.type === 'select')
+    assert(find(selectAfterRefresh, node => node.type === 'option' && node.props?.value === 'openai/gpt-5'))
+
+    // Select a model and save.
+    selectAfterRefresh.props.onChange({ target: { value: 'deepseek/deepseek-chat' } })
+    tree = render()
+    tree.props.onSubmit({ preventDefault: () => {} })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls.length, 1)
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0].ops)), [
+      { op: 'set', path: ['subagentRoute'], value: 'deepseek/deepseek-chat' },
+    ])
+
+    // Toggle to manual input and clear to unset.
+    tree = render({ revision: 8, value: { ...acceptedValue, subagentRoute: 'deepseek/deepseek-chat' } })
+    field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    rendered = field.type(field.props)
+    const manualBtn = find(rendered, node => node.type === 'button' && node.children?.includes('subagentRouteManual'))
+    assert(manualBtn)
+    manualBtn.props.onClick()
+
+    tree = render({ revision: 8, value: { ...acceptedValue, subagentRoute: 'deepseek/deepseek-chat' } })
+    field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    rendered = field.type(field.props)
+    const manualInput = find(rendered, node => node.type === 'input' && node.props?.id === 'antigravity-subagentRoute')
+    assert(manualInput)
+    manualInput.props.onChange({ target: { value: '  ' } })
+    tree = render({ revision: 8, value: { ...acceptedValue, subagentRoute: 'deepseek/deepseek-chat' } })
+    tree.props.onSubmit({ preventDefault: () => {} })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls.length, 2)
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[1].ops)), [
+      { op: 'unset', path: ['subagentRoute'] },
+    ])
+
+    // Switching back to dropdown in read-only mode disables the select element.
+    const selectBtn = find(rendered, node => node.type === 'button' && node.children?.includes('subagentRouteSelect'))
+    assert(selectBtn)
+    selectBtn.props.onClick()
+    tree = render({ writable: false })
+    field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    rendered = field.type(field.props)
+    assert.equal(find(rendered, node => node.type === 'select').props.disabled, true)
+  }
+
+  // 3. Failed catalog load shows error hint and Retry button.
+  {
+    const { plugin, beginRender, flushEffects } = await loadClientWithEffects()
+    let registration
+    let attempts = 0
+    const form = { mutate: async () => true }
+    const remote = {
+      session: {
+        modelCatalog: async () => {
+          attempts += 1
+          return attempts === 1
+            ? { ok: false, error: 'down' }
+            : { ok: true, value: { groups: [{ id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }] }], failures: [] } }
+        },
+      },
+    }
+    plugin.apply({
+      locale: { register: () => () => {}, bind: () => key => key },
+      configForms: { get: () => form },
+      slots: {
+        inject: (_name, register) => register(),
+        register: (options, component) => { registration = { ...options, component }; return () => {} },
+      },
+      effect: effect => effect(),
+      inject: (services, init) => {
+        if (services.includes('remote.session')) init({ remote, effect: effect => effect() })
+      },
+    })
+    const render = mountEditor(registration, { beginRender })
+    let tree = render()
+    let field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    field.type(field.props)
+    flushEffects()
+    await new Promise(resolve => setImmediate(resolve))
+
+    tree = render()
+    field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    let rendered = field.type(field.props)
+    assert.equal(find(rendered, node => node.type === 'p')?.children[0], 'subagentRouteLoadFailed')
+    const retryBtn = find(rendered, node => node.type === 'button' && node.children?.includes('subagentRouteRetry'))
+    assert(retryBtn)
+    retryBtn.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+
+    tree = render()
+    field = find(tree, node => node.props?.id === 'antigravity-subagentRoute')
+    rendered = field.type(field.props)
+    assert(find(rendered, node => node.type === 'option' && node.props?.value === 'openai/gpt-5'))
+  }
+})

@@ -4,15 +4,24 @@
 
 [English](README.md) | 中文
 
-一个把现有 Antigravity CLI 登录接入 DSH 原生模型选择器、工作区、Session 列表和 Chat 的插件。它是只追加消息的 ACP 客户端，不会向 agy 重放 DSH 历史，也不是子 Agent 桥接器。
+一个把现有 Antigravity CLI（`agy`）登录直接接入 DSH 原生模型选择器、工作区、Session 列表和 Chat 的插件。它是只追加消息的 ACP 客户端，不会向 `agy` 重放 DSH 历史，并支持按需开启向 DSH 原生子代理派发任务。
 
 npm 包：[`dsh-antigravity-native`](https://www.npmjs.com/package/dsh-antigravity-native)
 
 ![DSH 原生 Chat 中的 Antigravity ACP 对话](docs/preview.webp)
 
+## 核心特性
+
+- **原生 DSH 体验**：将 `agy` 公布的模型与思考等级直接接入 DSH 模型选择器，并与对应工作区的 Session 持久化绑定。
+- **只追加的持久 ACP 会话**：仅转发新发送的用户消息；重启或空闲回收后可通过持久绑定自动 `session/resume` 恢复上下文。
+- **流式展示与文件预览**：原生流式输出文本与思考内容；将 `file://` Markdown 链接/图片自动改写为带 `#L...` 行号的本地预览路径；支持图片附件（`PNG`、`JPEG`、`WebP`、`GIF`）、精简工具/Plan 进度（`showToolUpdates`）及失败中断前的思考留存。
+- **原生审批与取消**：接入 DSH 审批流（拒绝时优先返回 `reject_once`），停止生成时干净取消 ACP 请求。
+- **可选 DSH 原生子代理**：通过实时分组下拉框（支持手动输入兜底）指定非 Antigravity 的 DSH 模型，让 `agy` 经由本地 `dsh_subagents` MCP 桥接派发原生子代理。
+- **托管进程生命周期管理**：模型发现优先复用存活会话，主会话支持空闲超时回收（15 分钟）与 LRU 上限（最多 6 个），配置热更新按字段分级生效、不误杀正常对话。
+
 ## 从 npm 安装
 
-环境要求：DSH `0.2.2-rc.5`、Node.js `>=22.19`，以及已安装并已完成登录的 Antigravity CLI（`agy`）。
+环境要求：DSH `0.2.2-rc.5`、Node.js `>=22.19`，以及已安装并完成登录的 Antigravity CLI（`agy`）。
 
 ```sh
 # DSH Web
@@ -22,84 +31,89 @@ dsh plugin --profile web add dsh-antigravity-native
 dsh plugin --profile desktop add dsh-antigravity-native
 ```
 
-也可以通过 DSH 插件管理器安装 `dsh-antigravity-native`。安装后启用插件，新建一个 DSH Session，然后选择 **Antigravity ACP** 模型。
+也可以在 DSH 插件管理器中安装并启用 `dsh-antigravity-native`，随后新建 DSH Session 并选择 **Antigravity ACP** 模型即可。
 
-## 使用
+## 快速开始
 
 1. 如果尚未登录，先在 DSH 之外通过官方 `agy` 完成登录。
 2. 安装并启用本插件。
 3. 在任意 DSH 工作区中新建 Session，选择 **Antigravity ACP** 模型和思考等级。
 4. 直接使用 DSH 原生输入框发送消息，并在原生 Chat 中查看回答。
 
-第一次发送消息时，插件会在当前 DSH Session 的工作目录中创建 agy Session。后续消息会继续使用同一个 agy Session。重启 DSH 或 agy 进程后，插件会通过持久化绑定恢复会话。
+首次发送消息会在当前工作区创建 `agy` Session，后续轮次复用同一会话；即使后台托管进程因重启、异常断开或空闲回收退出，下一条消息也会自动通过 `session/resume` 无感恢复。
 
 ## 模型与 Session 边界
 
-- 模型和思考等级来自 agy 的 `configOptions`，插件不硬编码模型目录。
-- Antigravity Session 可以在 agy 公布的模型之间切换，但不能切换为 DSH 原生模型。
-- DSH 原生 Session 不能切换为 Antigravity。
-- 非法的跨体系模型选择会恢复为最近一次的合法选择，并显示原生提示。`agent/pre-step` 会拒绝任何剩余的跨体系请求。
-- 绑定后的工作目录不能更改。如需使用其他目录，请新建 DSH Session。
-- 已有消息的 DSH Session 不能改用 Antigravity。
+- **实时 `agy` 模型目录**：模型与思考等级来自 `agy` 的 `configOptions`，插件不硬编码目录；若已有同配置在线会话，模型发现会直接复用其元数据而不再额外起进程。
+- **同体系模型切换**：Antigravity Session 可在 `agy` 公布的模型间切换，但不能切换为 DSH 原生模型。
+- **禁止跨体系接管**：DSH 原生 Session 不能切入 Antigravity，已有消息的旧 DSH Session 也不能改用 Antigravity。
+- **守卫拦截**：非法的跨体系切换会自动恢复为最近一次合法选择并给出原生提示，`agent/pre-step` 会拒绝残留的跨体系请求。
+- **工作目录绑定**：已绑定 Session 不能更换目录；如需切换目录，请新建 DSH Session。
 
-## 历史与工具
+## 历史、工具与审批
 
-DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块；agy 返回的 Markdown `file://` 链接、图片、自动链接与引用定义（代码块和行内代码之外）会在流式输出中改写为带 `#L...` 行号的本地文件路径，使 DSH 可直接跳转并在侧边栏预览。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用；开启 `showToolUpdates` 时，精简的工具调用与 Plan 进度摘要会追加到可折叠的思考过程（`reasoning`）流中展示。权限请求交给 DSH 审批服务。要看到审批卡片，请选择审批策略为 `ask` 的 DSH 预设。拒绝时，如果 agy 提供 `reject_once` 就选择它。停止生成时会取消 ACP 请求。对话展示 agy 发回的思考文本，已记录 Antigravity 模型路由的失败尝试也会显示可展开的思考行。
-
-重复重试、历史编辑、分叉、重生成和 DSH Compaction 都会被拒绝，避免重新执行结果不确定的任务。标题生成使用独立的 agy Utility Session。关闭 `generateTitle` 后，插件会在创建该 Session 前拒绝 Antigravity 标题请求，DSH 保留回退标题；标题服务可能在 Host 日志中记录这次被拒绝的自动请求。ACP 初始化报告真实的 `dsh-antigravity-native` 包名和版本，不会冒充 Zed 或其他编辑器。
+- **上下文独立托管**：Antigravity 自行管理上下文、系统提示词、工具调用、Token 统计与 KV Cache。DSH 仅保存用于展示的聊天内容，不会向 `agy` 发送过往 DSH 历史、系统提示词或 DSH 工具声明。
+- **流式本地文件预览**：代码块和行内代码之外的 Markdown `file://` 链接、图片、自动链接和引用定义，会在流式输出中改写为带 `#L...` 行号的本地路径，便于 DSH 直接在侧边栏打开预览。
+- **工具与计划进度（`showToolUpdates`）**：ACP 工具通知不会重复执行或转成 DSH 工具卡片；开启 `showToolUpdates`（默认开启）时，精简的工具调用与 Plan 进度摘要会追加到可折叠的思考过程区域中。
+- **审批与中断**：权限请求交由 DSH 审批服务处理（将审批策略设为 `ask` 可弹出权限确认卡片）；拒绝时若 `agy` 提供 `reject_once` 则优先选用，不直接中断整轮生成；点击停止会发送 `session/cancel`。
+- **失败尝试的思考保留**：已记录 Antigravity 路由的失败尝试也会在对话中保留可展开的思考行。
+- **操作限制与标题隔离**：重复重试、编辑历史、分叉、重生成与 DSH Compaction 均会被拒绝，以免重演副作用任务。标题生成默认关闭（开启前未达 `agy` 即拒绝）；启用后使用独立的 Utility Session。ACP 初始化会如实上报 `dsh-antigravity-native` 的包名与版本。
 
 ### DSH 原生子代理
 
-在 **设置 → Antigravity → DSH 原生子代理模型** 填写 DSH 中已配置的 `provider/model`，模型 ID 可以含 `/`。留空时关闭此功能。启用后，Antigravity 可以将任务交给这个 DSH 模型，调用会消耗该提供方的配额。DSH Host 需只监听本机，并启用原生 `spawn` 后端和会话持久化。
+在 **设置 → Antigravity → DSH 原生子代理模型** 中，可通过实时分组下拉列表选择非 Antigravity 的 DSH 模型（会自动过滤 Antigravity/`agy` 提供方以防递归，也可切换 **手动输入** 填写含 `/` 的自定义 `provider/model`）；选择 **不启用（留空）** 即可关闭。
 
-让 Antigravity 使用 `dsh_subagents` MCP 工具。它可以在当前工作区派发子代理、查询结果，并在子代理结束后向同一个子代理发送后续消息。子代理的活动会显示在 DSH 子代理树里。工具句柄在当前 agy 连接内有效。插件重载、重连或修改设置时会创建新的桥接，原子会话仍留在 DSH 中。
+- 启用后，`agy` 可通过当前会话作用域的 `dsh_subagents` MCP 工具（`start_subagent`、`subagent_status`、`send_subagent_message`）向所选 DSH 模型派发子任务并续聊，调用会消耗对应模型提供方的配额。
+- 需要 DSH Host 仅监听本机回环地址（`127.0.0.1` / `localhost`），且启用了原生 `spawn` 子代理后端与会话持久化。
+- 子代理活动会实时显示在 DSH 子代理树并保留历史；工具句柄在当前 `agy` 连接周期内有效，插件重载、重连或修改 `subagentRoute` 后会重建桥接。
 
-## 偏好设置
+## 偏好设置与热更新
 
-打开 **设置 → Antigravity** 可编辑全部配置字段。修改先保存在本地草稿中，只有点击 **保存更改** 才会一次性写入。保存会更新实时配置、刷新模型发现并关闭现有托管 agy Session，不重启插件；后续消息会按当前配置恢复持久化绑定。仅提交实际编辑的字段；外部更新会刷新未编辑字段，同一字段冲突时保留草稿并显示检查提示。
+打开 **设置 → Antigravity** 可编辑全部配置字段，修改会先暂存为草稿，点击 **保存更改** 后一次性写入（外部变更会自动同步未编辑字段，同字段冲突时保留草稿并给出提示）。
 
-标题生成默认关闭。开启时会先弹出风险提示，说明独立 agy 请求、内容传输、配额消耗和提供方条款；确认只会将开关放入草稿，保存后才生效。
-
-标题生成开启时可编辑 `discoveryWorkspace`。关闭标题生成只会锁定编辑器：此前保存的自定义目录仍用于模型发现和其他 Utility 请求。
+- **按字段分级热更新**：保存设置无需重启插件，且仅失效受影响部分：
+  - 修改 `showToolUpdates`、`generateTitle`、`contextWindow` 等展示/元数据字段时，**不会中断现有 `agy` 对话，也不会重复探测模型**（其中 `showToolUpdates` 下轮立即生效）。
+  - 修改 `discoveryWorkspace` 时仅刷新模型发现，不关闭已有对话。
+  - 修改 `subagentRoute` 时关闭已有对话进程以便重建 MCP 桥接，但保留模型目录缓存。
+  - 修改 `binaryPath`、`sandbox`、`allowNonLocalhost` 时同时重置目录缓存和现有会话。
+- **标题生成开关**：默认关闭；开启前需先确认风险提示弹框（确认仅写入草稿，保存后生效）。`discoveryWorkspace` 仅在开启标题生成时允许编辑，关闭后仅锁定输入框，已保存路径依然生效。
+- **子代理模型选择器**：当 DSH 模型目录服务可用时自动按提供方分组加载可选模型，并在适配器或设置变化时刷新；遇到已保存路由暂时离线时自动保留展示，也支持随时切为 **手动输入**。
 
 ## 配置
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `generateTitle` | `false` | 风险确认后，允许通过独立 agy Utility Session 生成模型驱动的 DSH 标题；关闭后保留 DSH 回退标题 |
+| `generateTitle` | `false` | 风险确认后，允许通过独立 `agy` Utility Session 生成模型驱动的 DSH 标题；关闭时保留回退标题 |
 | `showToolUpdates` | `true` | 将精简的 ACP 工具调用与 Plan 进度摘要追加到可折叠思考过程中展示 |
-| `binaryPath` | `agy` | 现有 Antigravity CLI 可执行文件 |
-| `discoveryWorkspace` | — | 可选的模型发现与 Utility 请求工作区。未设置时使用 DSH 进程工作目录；普通 agy Session 始终使用对应 DSH Session 的工作区。标题关闭时编辑器锁定，但已保存路径仍然生效 |
+| `binaryPath` | `agy` | 现有 Antigravity CLI 可执行文件名或绝对路径 |
+| `discoveryWorkspace` | — | 可选的模型发现与 Utility 请求工作区（未设置时使用 DSH 进程目录）；普通会话始终使用对应 DSH Session 的工作区 |
 | `sandbox` | `true` | 向 `agy acp` 传递 `--sandbox` |
 | `allowNonLocalhost` | `false` | 当 Host 的 Web 监听地址超出回环地址时，允许模型发现和对话请求 |
-| `subagentRoute` | — | agy 通过原生 `spawn` 派发子代理时可用的 DSH `provider/model` |
-| `requestTimeoutMs` | `30000` | ACP 初始化和模型配置的超时时间 |
-| `stopGraceMs` | `5000` | 终止托管进程前等待 EOF 的宽限时间 |
-| `contextWindow` | `110000` | 提供给 DSH 的保守路由元数据 |
-| `maxPromptBytes` | `180000` | Utility 请求序列化后的最大字节数 |
-
-## 模型体验
-
-本插件不会向 DSH 原生模型路由添加文本。对于绑定 Antigravity 的 Session，DSH 只向对应的 agy Session 发送新追加的用户消息。Antigravity 自己管理系统提示词、历史、工具、Token 统计和 KV Cache。DSH 保存用于展示的助手正文和思考内容。当前版本无法安全表示两边历史的编辑或压缩。
+| `subagentRoute` | — | 选择或填写允许 `agy` 通过 DSH 原生 `spawn` 派发子代理的非 Antigravity `provider/model`；留空关闭 |
+| `requestTimeoutMs` | `30000` | ACP 初始化与模型配置超时时间（毫秒） |
+| `stopGraceMs` | `5000` | 终止托管子进程前等待 EOF 的宽限时间（毫秒） |
+| `contextWindow` | `110000` | 上报给 DSH 的保守上下文窗口元数据（长对话内切换 Antigravity 模型若触发 `MODEL_SWITCH_COMPACTION_FAILED`，可在设置中调大此值） |
+| `maxPromptBytes` | `180000` | Utility 请求序列化后的最大字节上限 |
 
 ## 已知限制
 
-- 尚未导入已有 agy Session。
-- 绑定 Session 不支持编辑、分叉、重生成和 DSH Compaction。
-- 不渲染完整的交互式 ACP 工具卡片、差异视图和 Artifacts；开启 `showToolUpdates` 时会在可折叠思考过程中展示精简的工具调用与 Plan 进度摘要，原生运行状态与助手内容同样可用。
-- 当 `agy` 与 DSH 附件服务均可用时，支持图片附件（PNG、JPEG、WebP、GIF）通过 ACP 图片块原生发送；非图片文件附件尚未原生透传。
-- 模型选择器中的体系过滤通过自动恢复非法选择和执行前拒绝实现，而不是 Core 选择钩子。
-- 本集成未获得 Google 或 DeepSeek 的官方认可。个人订阅的使用仍需遵守 Google 当前条款和产品专项说明。
+- 不会导入在 DSH 之外已存在的 `agy` 历史会话。
+- 已绑定 Antigravity 的 Session 不支持编辑历史、分叉、重生成和 DSH Compaction。
+- DSH 核心的 `compaction-basic` 在同一 Session 内切换模型时，会拿 DSH 可见对话历史去比对 `contextWindow`；当旧长对话超过阈值并触发切换前压缩检查时，会因插件拒绝 DSH 压缩而报 `MODEL_SWITCH_COMPACTION_FAILED`。此时可在 **设置 → Antigravity** 调大 `contextWindow`，或直接新开 Session。
+- 不渲染完整的交互式 ACP 工具卡片、Diff 视图与 Artifacts；开启 `showToolUpdates` 时会在可折叠思考过程中展示精简工具与计划摘要。
+- 当 `agy` 与 DSH 附件服务均可用时，支持图片附件（`PNG`、`JPEG`、`WebP`、`GIF`）通过 ACP 图片块原生发送；非图片文件附件尚未原生透传。
+- 模型选择器中的体系过滤通过自动恢复非法选择与执行前拒绝实现，而非 Core 选择钩子。
+- 本集成未获得 Google 或 DeepSeek 官方认可。个人订阅的使用仍需遵守 Google 当前条款和产品专项说明。
 
 ## 验证
 
 ```sh
 npm install --ignore-scripts
 npm run check
-node scripts/probe-real.mjs /Users/river/code/agy-acp-test
+node scripts/probe-real.mjs /abs/path/to/workspace
 ```
 
-真实探针会消耗 Antigravity 配额，且必须在已经完成登录的 CLI 环境中运行。
+真实探针会消耗 Antigravity 配额，且必须在已完成登录的 `agy` CLI 环境中运行。
 
 ## 友情链接
 

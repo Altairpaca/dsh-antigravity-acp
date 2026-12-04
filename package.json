@@ -1,6 +1,6 @@
 {
   "name": "dsh-antigravity-native",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Native DSH model, workspace, session and chat integration for existing Antigravity ACP logins.",
   "type": "module",
   "exports": {
@@ -27,6 +27,7 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-chat",
         "@deepseek-ai/dsh-client-ui-settings",

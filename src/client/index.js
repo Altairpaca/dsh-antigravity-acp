@@ -40,7 +40,16 @@ window.__ModuleLoader__.load({
         binaryPathHint: 'Executable name or absolute path of the existing Antigravity CLI.',
         invalidBinaryPath: 'Enter an executable name or path',
         subagentRoute: 'Native DSH subagent model',
-        subagentRouteHint: 'Enter a DSH provider/model to let agy delegate in this workspace. Leave blank to disable delegation.',
+        subagentRouteHint: 'Choose a non-Antigravity DSH model for agy workspace delegation, or leave disabled.',
+        subagentRouteNone: 'Disabled (none)',
+        subagentRouteLoading: 'Loading DSH models…',
+        subagentRouteLoadFailed: 'Could not load DSH models. You can retry or switch to manual entry.',
+        subagentRoutePartial: 'Some providers failed to load. Switch to manual entry if a model is missing.',
+        subagentRouteEmpty: 'No other DSH models found. Configure another provider or use manual entry.',
+        subagentRouteUnavailableSuffix: ' (unavailable)',
+        subagentRouteManual: 'Manual entry',
+        subagentRouteSelect: 'Choose from list',
+        subagentRouteRetry: 'Retry',
         invalidSubagentRoute: 'Enter a non-Antigravity DSH provider/model',
         failedReasoning: 'Thinking from interrupted Antigravity response',
         sandbox: 'Use the agy sandbox',
@@ -91,7 +100,16 @@ window.__ModuleLoader__.load({
         binaryPathHint: '现有 Antigravity CLI 的可执行文件名或绝对路径。',
         invalidBinaryPath: '请输入可执行文件名或路径',
         subagentRoute: 'DSH 原生子代理模型',
-        subagentRouteHint: '填写 DSH 的 provider/model，允许 agy 在当前工作区派发原生子代理。留空关闭。',
+        subagentRouteHint: '选择允许 agy 在当前工作区派发原生子代理的非 Antigravity DSH 模型，或保持禁用。',
+        subagentRouteNone: '不启用（留空）',
+        subagentRouteLoading: '正在加载 DSH 模型列表…',
+        subagentRouteLoadFailed: '无法加载 DSH 模型列表，可重试或切换为手动输入。',
+        subagentRoutePartial: '部分模型提供方加载失败，如未显示目标模型可切换为手动输入。',
+        subagentRouteEmpty: '未发现其他可用的 DSH 模型，请先配置其他提供方或使用手动输入。',
+        subagentRouteUnavailableSuffix: '（当前不可用）',
+        subagentRouteManual: '手动输入',
+        subagentRouteSelect: '从列表选择',
+        subagentRouteRetry: '重试',
         invalidSubagentRoute: '请输入非 Antigravity 的 DSH provider/model',
         failedReasoning: 'Antigravity 中断前的思考',
         sandbox: '使用 agy 沙箱',
@@ -128,12 +146,128 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const subagentRoutePattern = /^([\w.-]+)\/([^\s]+)$/
+    const antigravityProviderPattern = /antigravity|(^|[-_.])agy($|[-_.])/i
+
+    function isLegalSubagentRoute(value) {
+      const route = subagentRoutePattern.exec(value)
+      return Boolean(route && !antigravityProviderPattern.test(route[1]))
+    }
+
+    function filterSubagentGroups(groups) {
+      if (!Array.isArray(groups)) return []
+      const filtered = []
+      for (const group of groups) {
+        const providerId = typeof group?.id === 'string' ? group.id.trim() : ''
+        if (!providerId || antigravityProviderPattern.test(providerId)) continue
+        const models = []
+        for (const model of Array.isArray(group?.models) ? group.models : []) {
+          const modelId = typeof model?.id === 'string' ? model.id.trim() : ''
+          if (!modelId) continue
+          const route = `${providerId}/${modelId}`
+          if (!isLegalSubagentRoute(route)) continue
+          const modelName = typeof model?.name === 'string' && model.name.trim() ? model.name.trim() : modelId
+          models.push({
+            value: route,
+            label: modelName !== modelId ? `${modelName} (${modelId})` : modelId,
+          })
+        }
+        if (models.length > 0) {
+          const providerName = typeof group?.name === 'string' && group.name.trim() ? group.name.trim() : providerId
+          filtered.push({ id: providerId, name: providerName, models })
+        }
+      }
+      return filtered
+    }
+
+    const defaultCatalogSnapshot = { available: false, status: 'idle', groups: [], partial: false }
+
+    function createSubagentCatalogStore() {
+      let state = { ...defaultCatalogSnapshot }
+      let loader = null
+      let generation = 0
+      const listeners = new Set()
+
+      const publish = next => {
+        state = { ...state, ...next }
+        for (const listener of listeners) listener(state)
+      }
+
+      async function load() {
+        if (!loader || state.status === 'loading') return
+        const token = ++generation
+        publish({ status: 'loading', partial: false })
+        try {
+          const response = await loader()
+          if (token !== generation) return
+          if (response?.ok) {
+            publish({
+              status: 'ready',
+              groups: filterSubagentGroups(response.value?.groups),
+              partial: Array.isArray(response.value?.failures) && response.value.failures.length > 0,
+            })
+          } else {
+            publish({ status: 'error' })
+          }
+        } catch {
+          if (token !== generation) return
+          publish({ status: 'error' })
+        }
+      }
+
+      function refresh() {
+        generation += 1
+        if (listeners.size > 0 && loader) {
+          if (state.status === 'loading') state = { ...state, status: 'idle', partial: false }
+          void load()
+        } else {
+          publish({ status: 'idle', partial: false })
+        }
+      }
+
+      return {
+        getSnapshot: () => state,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        ensureLoaded() {
+          if (loader && state.status === 'idle') void load()
+        },
+        retry() {
+          if (!loader) return
+          generation += 1
+          state = { ...state, status: 'idle', partial: false }
+          void load()
+        },
+        attach(remote, scope, fallbackEffect) {
+          const modelCatalog = remote?.session?.modelCatalog
+          if (typeof modelCatalog !== 'function') return
+          loader = () => modelCatalog.call(remote.session)
+          generation += 1
+          publish({ available: true, status: 'idle', groups: [], partial: false })
+          if (listeners.size > 0) void load()
+          const registerEffect = typeof scope?.effect === 'function' ? scope.effect.bind(scope) : fallbackEffect
+          if (typeof remote.$on === 'function' && typeof registerEffect === 'function') {
+            registerEffect(() => remote.$on('llm/adapters-updated', () => { refresh() }), 'antigravity-native: subagent catalog adapters')
+            registerEffect(() => remote.$on('settings/document-updated', () => { refresh() }), 'antigravity-native: subagent catalog settings')
+          }
+          if (typeof registerEffect === 'function') {
+            registerEffect(() => () => {
+              loader = null
+              generation += 1
+              publish({ ...defaultCatalogSnapshot })
+            }, 'antigravity-native: subagent catalog cleanup')
+          }
+        },
+      }
+    }
+
     function validation(draft) {
       const errors = {}
       if (!draft.binaryPath.trim()) errors.binaryPath = true
-      if (draft.subagentRoute.trim()) {
-        const route = /^([\w.-]+)\/([^\s]+)$/.exec(draft.subagentRoute.trim())
-        if (!route || /antigravity|(^|[-_.])agy($|[-_.])/i.test(route[1])) errors.subagentRoute = true
+      if (draft.subagentRoute.trim() && !isLegalSubagentRoute(draft.subagentRoute.trim())) {
+        errors.subagentRoute = true
       }
       for (const key of numberFields) {
         const value = Number(draft[key])
@@ -204,6 +338,95 @@ window.__ModuleLoader__.load({
           }, h('span', { className: 'agy-native-thumb' })),
         ),
         h('p', { id: hintId, className: 'agy-native-hint' }, props.hint),
+      )
+    }
+
+    function useCatalog(catalog) {
+      const [snapshot, setSnapshot] = React.useState(() => catalog ? catalog.getSnapshot() : defaultCatalogSnapshot)
+      React.useEffect(() => {
+        if (!catalog) return undefined
+        setSnapshot(catalog.getSnapshot())
+        const unsubscribe = catalog.subscribe(next => setSnapshot(next))
+        catalog.ensureLoaded()
+        return unsubscribe
+      }, [catalog])
+      return snapshot
+    }
+
+    function SubagentRouteField(props) {
+      const { t } = props
+      const catalogState = useCatalog(props.catalog)
+      const [manual, setManual] = React.useState(false)
+      const useSelect = catalogState.available && !manual
+      const messageId = `${props.id}-message`
+      const invalid = props.invalid === true
+      const normalized = props.value.trim()
+      const groups = catalogState.groups
+      const inCatalog = normalized !== '' && groups.some(group => group.models.some(model => model.value === normalized))
+
+      let hintText = t('subagentRouteHint')
+      if (useSelect) {
+        if (catalogState.status === 'loading') hintText = t('subagentRouteLoading')
+        else if (catalogState.status === 'error') hintText = t('subagentRouteLoadFailed')
+        else if (catalogState.status === 'ready' && groups.length === 0) hintText = t('subagentRouteEmpty')
+        else if (catalogState.status === 'ready' && catalogState.partial) {
+          hintText = `${t('subagentRouteHint')} ${t('subagentRoutePartial')}`
+        }
+      }
+
+      const control = useSelect
+        ? h('select', {
+          id: props.id,
+          className: 'agy-native-input',
+          value: normalized,
+          disabled: props.saving || props.readOnly,
+          'aria-invalid': invalid || undefined,
+          'aria-describedby': messageId,
+          onChange: event => props.onChange(event.target.value),
+        },
+          h('option', { value: '' }, t('subagentRouteNone')),
+          normalized && !inCatalog ? h('option', { value: normalized },
+            catalogState.status === 'ready' ? `${normalized}${t('subagentRouteUnavailableSuffix')}` : normalized) : null,
+          groups.map(group => h('optgroup', { key: group.id, label: group.name },
+            group.models.map(model => h('option', { key: model.value, value: model.value }, model.label)))),
+        )
+        : h('input', {
+          id: props.id,
+          className: 'agy-native-input',
+          type: 'text',
+          autoComplete: 'off',
+          spellCheck: false,
+          value: props.value,
+          disabled: props.saving,
+          readOnly: props.readOnly,
+          'aria-invalid': invalid || undefined,
+          'aria-describedby': messageId,
+          onChange: event => props.onChange(event.target.value),
+        })
+
+      return h('div', { className: 'agy-native-field' },
+        h('div', { className: 'agy-native-field-head' },
+          h('label', { className: 'agy-native-label', htmlFor: props.id }, t('subagentRoute')),
+          catalogState.available ? h('div', { className: 'agy-native-inline-actions' },
+            useSelect && catalogState.status === 'error' ? h('button', {
+              type: 'button',
+              className: 'agy-native-inline-button',
+              disabled: props.saving,
+              onClick: () => props.catalog.retry(),
+            }, t('subagentRouteRetry')) : null,
+            h('button', {
+              type: 'button',
+              className: 'agy-native-inline-button',
+              disabled: props.saving,
+              onClick: () => setManual(current => !current),
+            }, useSelect ? t('subagentRouteManual') : t('subagentRouteSelect')),
+          ) : null,
+        ),
+        control,
+        h('p', {
+          id: messageId,
+          className: invalid ? 'agy-native-invalid' : 'agy-native-hint',
+        }, invalid ? t('invalidSubagentRoute') : hintText),
       )
     }
 
@@ -388,15 +611,14 @@ window.__ModuleLoader__.load({
           }),
         ),
         h(Group, { title: t('subagentRoute') },
-          h(TextField, {
+          h(SubagentRouteField, {
             id: 'antigravity-subagentRoute',
-            label: t('subagentRoute'),
-            hint: t('subagentRouteHint'),
-            invalidLabel: t('invalidSubagentRoute'),
             invalid: errors.subagentRoute,
             value: draft.subagentRoute,
-            disabled: saving,
+            saving,
             readOnly: !props.writable,
+            catalog: props.catalog,
+            t,
             onChange: value => edit('subagentRoute', value),
           }),
         ),
@@ -455,6 +677,7 @@ window.__ModuleLoader__.load({
           revision: snapshot.revision,
           writable: snapshot.writable,
           save: props.save,
+          catalog: props.catalog,
           t,
         })
       }
@@ -480,6 +703,10 @@ window.__ModuleLoader__.load({
       .agy-native-field + .agy-native-field { border-top: 0.5px solid var(--dsw-alias-border-l2); }
       .agy-native-field-head { display: flex; align-items: center; gap: 12px; min-height: 24px; }
       .agy-native-label { flex: 1; min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+      .agy-native-inline-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+      .agy-native-inline-button { border: 0; padding: 0; background: transparent; font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-business-primary); cursor: pointer; }
+      .agy-native-inline-button:disabled { color: var(--dsw-alias-label-tertiary); cursor: default; }
+      .agy-native-inline-button:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; border-radius: 3px; }
       .agy-native-input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); font: inherit; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
       .agy-native-input:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
       .agy-native-input:disabled { color: var(--dsw-alias-label-tertiary); cursor: default; }
@@ -621,7 +848,9 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'antigravity-native: settings copy')
         const form = ctx.configForms.get(configNamespace)
         const t = ctx.locale.bind(namespace)
+        const catalog = createSubagentCatalogStore()
         ctx.inject(['uiConversation'], scope => registerFailedReasoning(scope, () => t('failedReasoning')))
+        ctx.inject(['remote', 'remote.session'], scope => catalog.attach(scope.remote, scope, ctx.effect.bind(ctx)))
         ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: configNamespace,
@@ -630,6 +859,7 @@ window.__ModuleLoader__.load({
           inject: () => ({
             hooks: { settings: form },
             save: (ops, revision) => form.mutate(ops, revision),
+            catalog,
             t,
           }),
         }, SettingsSection)), 'antigravity-native: settings page')
