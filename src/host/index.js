@@ -22,8 +22,8 @@ export async function apply(ctx, input) {
   try {
     const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
     ctx.on('loader/volatile-update', () => {
-      adapter.invalidateDiscovery()
-      registration.replace([PROVIDER])
+      const { replaceModels } = adapter.syncConfig()
+      if (replaceModels) registration.replace([PROVIDER])
     })
     const guard = new ModelFamilyGuard(ctx)
     guard.install()

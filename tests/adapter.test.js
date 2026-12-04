@@ -517,3 +517,147 @@ test('streams ACP tool calls and plans into reasoning by default and respects sh
     delete process.env.FAKE_AGY_PROMPT_JSON_LOG
   }
 })
+
+test('evicts idle sessions by TTL and LRU cap while resuming seamlessly', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-antigravity-native-pool-'))
+  const log = join(cwd, 'methods.log')
+  process.env.FAKE_AGY_LOG = log
+  const runtime = new TestSubprocessRuntime(fakeServer)
+  const agents = new Map(['s1', 's2', 's3'].map(id => [id, { id, session: { id } }]))
+  const ctx = {
+    subprocess: runtime,
+    agents: { get: id => agents.get(id) },
+    workingDirectory: { get: () => cwd },
+    get: () => undefined,
+  }
+  const adapter = new AntigravityNativeAdapter(
+    resolveConfig({ binaryPath: process.execPath, discoveryWorkspace: cwd, stopGraceMs: 200 }),
+    ctx,
+    new MemoryStore(),
+    { sessionIdleTtlMs: 50, maxCachedSessions: 2 },
+  )
+  t.after(async () => {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_LOG
+  })
+
+  await collect(adapter, options('s1', [{ role: 'user', content: [{ type: 'text', text: 'turn 1' }] }]))
+  assert.equal(runtime.spawnCalls, 1)
+  assert.equal(adapter.sessions.size, 1)
+
+  // Idle TTL closes the process; next prompt resumes via BindingStore.
+  await new Promise(resolve => setTimeout(resolve, 90))
+  await Promise.allSettled(adapter.retiring)
+  assert.equal(adapter.sessions.size, 0)
+
+  await collect(adapter, options('s1', [
+    { role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'first response' }] },
+    { role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+  ]))
+  assert.equal(runtime.spawnCalls, 2)
+  assert.match(await readFile(log, 'utf8'), /session\/resume/)
+
+  // Use s2, touch s1 (making s2 the LRU), then open s3 -> s2 must be evicted cleanly.
+  const longAdapter = new AntigravityNativeAdapter(
+    resolveConfig({ binaryPath: process.execPath, discoveryWorkspace: cwd, stopGraceMs: 200 }),
+    ctx,
+    new MemoryStore(),
+    { sessionIdleTtlMs: 60_000, maxCachedSessions: 2 },
+  )
+  t.after(() => longAdapter.dispose())
+
+  await collect(longAdapter, options('s1', [{ role: 'user', content: [{ type: 'text', text: 's1-1' }] }]))
+  await collect(longAdapter, options('s2', [{ role: 'user', content: [{ type: 'text', text: 's2-1' }] }]))
+  await collect(longAdapter, options('s1', [
+    { role: 'user', content: [{ type: 'text', text: 's1-1' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: [{ type: 'text', text: 's1-2' }] },
+  ]))
+  await collect(longAdapter, options('s3', [{ role: 'user', content: [{ type: 'text', text: 's3-1' }] }]))
+  assert.equal(longAdapter.sessions.size, 2)
+  assert.equal(longAdapter.sessions.has('s1'), true)
+  assert.equal(longAdapter.sessions.has('s2'), false)
+  assert.equal(longAdapter.sessions.has('s3'), true)
+})
+
+test('discover reuses live sessions and syncConfig invalidates selectively', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-antigravity-native-sync-'))
+  const altCwd = await mkdtemp(join(tmpdir(), 'dsh-antigravity-native-sync-alt-'))
+  const runtime = new TestSubprocessRuntime(fakeServer)
+  const sessionId = 'sync-session'
+  const agent = { id: sessionId, session: { id: sessionId } }
+  const ctx = {
+    subprocess: runtime,
+    agents: { get: id => id === sessionId ? agent : undefined },
+    workingDirectory: { get: () => cwd },
+    get: () => undefined,
+  }
+  const state = {
+    generateTitle: false,
+    showToolUpdates: true,
+    binaryPath: process.execPath,
+    discoveryWorkspace: cwd,
+    sandbox: true,
+    allowNonLocalhost: false,
+    subagentRoute: undefined,
+    requestTimeoutMs: 30000,
+    stopGraceMs: 200,
+    contextWindow: 110000,
+    maxPromptBytes: 180000,
+  }
+  const refs = Object.fromEntries(Object.keys(state).map(key => [key, { get: () => state[key] }]))
+  const adapter = new AntigravityNativeAdapter(resolveConfig(refs), ctx, new MemoryStore())
+  t.after(async () => {
+    await adapter.dispose()
+    await rm(cwd, { recursive: true, force: true })
+    await rm(altCwd, { recursive: true, force: true })
+  })
+
+  // Direct stream creates 1 process; subsequent listModels reuses that live session without spawning.
+  const first = await collect(adapter, options(sessionId, [
+    { role: 'user', content: [{ type: 'text', text: 'run tools now' }] },
+  ]))
+  assert(first.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('').includes('▸ [execute'))
+  assert.equal(runtime.spawnCalls, 1)
+  const models = await adapter.listModels(PROVIDER)
+  assert.equal(models.length, 2)
+  assert.equal(runtime.spawnCalls, 1)
+
+  // Unchanged syncConfig is a no-op.
+  assert.deepEqual(adapter.syncConfig(), { changed: false, replaceModels: false })
+
+  // Toggling showToolUpdates keeps session & catalog alive and applies immediately on next prompt.
+  state.showToolUpdates = false
+  assert.deepEqual(adapter.syncConfig(), { changed: true, replaceModels: false })
+  assert.equal(adapter.sessions.size, 1)
+  const second = await collect(adapter, options(sessionId, [
+    { role: 'user', content: [{ type: 'text', text: 'run tools now' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'tools done' }] },
+    { role: 'user', content: [{ type: 'text', text: 'run tools now' }] },
+  ]))
+  assert.equal(runtime.spawnCalls, 1)
+  assert.equal(second.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join(''), 'Checking files first.')
+
+  // Updating contextWindow refreshes model metadata without respawning discovery or active sessions.
+  state.contextWindow = 250000
+  assert.deepEqual(adapter.syncConfig(), { changed: true, replaceModels: true })
+  assert.equal((await adapter.resolveModel(PROVIDER, 'model-a')).context.contextWindow, 250000)
+  assert.equal(runtime.spawnCalls, 1)
+  assert.equal(adapter.sessions.size, 1)
+
+  // Updating discoveryWorkspace clears catalog for fresh probe while keeping active sessions alive.
+  state.discoveryWorkspace = altCwd
+  assert.deepEqual(adapter.syncConfig(), { changed: true, replaceModels: true })
+  assert.equal(adapter.sessions.size, 1)
+  await adapter.listModels(PROVIDER)
+  assert.equal(runtime.spawnCalls, 2)
+
+  // Updating subagentRoute closes active sessions so bridge can rebuild, without invalidating catalog.
+  state.subagentRoute = 'deepseek/deepseek-chat'
+  assert.deepEqual(adapter.syncConfig(), { changed: true, replaceModels: false })
+  assert.equal(adapter.sessions.size, 0)
+  await adapter.listModels(PROVIDER)
+  assert.equal(runtime.spawnCalls, 2)
+})

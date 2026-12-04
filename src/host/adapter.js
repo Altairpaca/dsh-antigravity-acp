@@ -17,6 +17,31 @@ import {
 } from './model-utils.js'
 
 export const PROVIDER = 'antigravity-native'
+const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
+const DEFAULT_MAX_CACHED_SESSIONS = 6
+const RESTART_CONFIG_KEYS = ['binaryPath', 'sandbox', 'allowNonLocalhost']
+const BRIDGE_CONFIG_KEYS = ['subagentRoute']
+const DISCOVERY_CONFIG_KEYS = ['discoveryWorkspace']
+const ALL_CONFIG_KEYS = [
+  'generateTitle', 'showToolUpdates', 'binaryPath', 'discoveryWorkspace', 'sandbox', 'allowNonLocalhost',
+  'subagentRoute', 'requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes',
+]
+
+function catalogFromSession(session) {
+  const modelOption = session.configOptions.find(option => option.id === 'model')
+  const thinkingOption = session.configOptions.find(option => option.category === 'thought_level')
+  const reasoning = reasoningMetadata(thinkingOption)
+  const supportsImage = session.promptCapabilities?.image === true
+  const models = (modelOption?.options ?? []).flatMap(entry =>
+    'value' in entry ? [entry] : (entry.options ?? []),
+  ).map(model => ({
+    id: model.value,
+    name: model.name || model.value,
+    description: 'Antigravity ACP with agy-native history and tools',
+    reasoning,
+  }))
+  return { models, reasoning, supportsImage }
+}
 
 function failure(message, code) {
   return new LlmError(message, code)
@@ -36,16 +61,22 @@ function classify(error) {
 
 /** Native DSH model adapter backed by persistent, append-only agy sessions. */
 export class AntigravityNativeAdapter extends LlmAdapter {
-  constructor(config, ctx, store) {
+  constructor(config, ctx, store, options = {}) {
     super()
     this.config = config
     this.ctx = ctx
     this.store = store
     this.sessions = new Map()
+    this.idleTimers = new Map()
+    this.activePrompts = new Map()
     this.retiring = new Set()
     this.catalog = undefined
     this.discovery = undefined
+    this.preferFreshDiscovery = false
     this.configGeneration = 0
+    this.lastConfig = snapshotConfig(config)
+    this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
+    this.maxCachedSessions = options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS
     this.disposed = false
   }
 
@@ -53,16 +84,99 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     return { id: provider, name: 'Antigravity ACP' }
   }
 
-  invalidateDiscovery() {
-    this.configGeneration += 1
-    this.catalog = undefined
-    this.discovery = undefined
+  clearIdleTimer(sessionId) {
+    const timer = this.idleTimers.get(sessionId)
+    if (!timer) return
+    clearTimeout(timer)
+    this.idleTimers.delete(sessionId)
+  }
+
+  retireSessions(sessions) {
+    if (!sessions.length) return
+    const closing = Promise.allSettled(sessions.map(session => session.close()))
+    this.retiring.add(closing)
+    void closing.then(() => { this.retiring.delete(closing) })
+  }
+
+  retireAllSessions() {
+    for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
-    if (sessions.length) {
-      const closing = Promise.allSettled(sessions.map(session => session.close()))
-      this.retiring.add(closing)
-      void closing.then(() => { this.retiring.delete(closing) })
+    this.retireSessions(sessions)
+  }
+
+  touchSession(sessionId, session) {
+    this.sessions.delete(sessionId)
+    this.sessions.set(sessionId, session)
+  }
+
+  scheduleIdleEviction(sessionId, session) {
+    this.clearIdleTimer(sessionId)
+    if (this.disposed || !(this.sessionIdleTtlMs > 0 && Number.isFinite(this.sessionIdleTtlMs))) return
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(sessionId)
+      if ((this.activePrompts.get(sessionId) ?? 0) > 0) return
+      if (this.sessions.get(sessionId) === session) {
+        this.sessions.delete(sessionId)
+        this.retireSessions([session])
+      }
+    }, this.sessionIdleTtlMs)
+    timer.unref?.()
+    this.idleTimers.set(sessionId, timer)
+  }
+
+  evictExcessSessions(protectedSessionId) {
+    if (!(this.maxCachedSessions >= 0) || !Number.isFinite(this.maxCachedSessions)) return
+    while (this.sessions.size > this.maxCachedSessions) {
+      let evicted = false
+      for (const [candidateId, candidateSession] of this.sessions) {
+        if (candidateId === protectedSessionId && this.maxCachedSessions > 0) continue
+        if ((this.activePrompts.get(candidateId) ?? 0) > 0) continue
+        this.clearIdleTimer(candidateId)
+        this.sessions.delete(candidateId)
+        this.retireSessions([candidateSession])
+        evicted = true
+        break
+      }
+      if (!evicted) break
+    }
+  }
+
+  invalidateDiscovery() {
+    this.configGeneration += 1
+    this.lastConfig = snapshotConfig(this.config)
+    this.catalog = undefined
+    this.discovery = undefined
+    this.preferFreshDiscovery = false
+    this.retireAllSessions()
+  }
+
+  /** Apply only the invalidations required by changed configuration fields. */
+  syncConfig() {
+    const next = snapshotConfig(this.config)
+    const prev = this.lastConfig
+    this.lastConfig = next
+    if (!ALL_CONFIG_KEYS.some(key => next[key] !== prev[key])) {
+      return { changed: false, replaceModels: false }
+    }
+    this.configGeneration += 1
+    const restartAll = RESTART_CONFIG_KEYS.some(key => next[key] !== prev[key])
+    const restartBridge = BRIDGE_CONFIG_KEYS.some(key => next[key] !== prev[key])
+    const discoveryChanged = DISCOVERY_CONFIG_KEYS.some(key => next[key] !== prev[key])
+    const resetCatalog = restartAll || discoveryChanged
+    if (resetCatalog) {
+      this.catalog = undefined
+      this.discovery = undefined
+      this.preferFreshDiscovery = discoveryChanged && !restartAll
+    }
+    if (restartAll || restartBridge) {
+      this.retireAllSessions()
+    } else {
+      for (const session of this.sessions.values()) session.config = next
+    }
+    return {
+      changed: true,
+      replaceModels: resetCatalog || next.contextWindow !== prev.contextWindow,
     }
   }
 
@@ -94,10 +208,28 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     }
   }
 
+  reusableDiscoverySession(config) {
+    if (this.preferFreshDiscovery) return undefined
+    for (const session of this.sessions.values()) {
+      if (!session?.process || session.disconnected) continue
+      if (session.config?.binaryPath !== config.binaryPath || session.config?.sandbox !== config.sandbox) continue
+      if (Array.isArray(session.configOptions) && session.configOptions.some(option => option.id === 'model')) {
+        return session
+      }
+    }
+    return undefined
+  }
+
   async discover(config = snapshotConfig(this.config)) {
     this.assertDeployment(config)
     if (this.catalog) return this.catalog
     const generation = this.configGeneration
+    const liveSession = this.reusableDiscoverySession(config)
+    if (liveSession) {
+      const catalog = catalogFromSession(liveSession)
+      if (generation === this.configGeneration) this.catalog = catalog
+      return catalog
+    }
     this.discovery ??= (async () => {
       const session = await NativeAcpSession.start({
         runtime: this.ctx.subprocess,
@@ -107,19 +239,7 @@ export class AntigravityNativeAdapter extends LlmAdapter {
         cwd: resolveDiscoveryWorkspace(config),
       })
       try {
-        const modelOption = session.configOptions.find(option => option.id === 'model')
-        const thinkingOption = session.configOptions.find(option => option.category === 'thought_level')
-        const reasoning = reasoningMetadata(thinkingOption)
-        const supportsImage = session.promptCapabilities?.image === true
-        const models = (modelOption?.options ?? []).flatMap(entry =>
-          'value' in entry ? [entry] : (entry.options ?? []),
-        ).map(model => ({
-          id: model.value,
-          name: model.name || model.value,
-          description: 'Antigravity ACP with agy-native history and tools',
-          reasoning,
-        }))
-        return { models, reasoning, supportsImage }
+        return catalogFromSession(session)
       } finally {
         await session.close()
       }
@@ -127,7 +247,10 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     const discovery = this.discovery
     try {
       const catalog = await discovery
-      if (generation === this.configGeneration && this.discovery === discovery) this.catalog = catalog
+      if (generation === this.configGeneration && this.discovery === discovery) {
+        this.catalog = catalog
+        this.preferFreshDiscovery = false
+      }
       return catalog
     } catch (error) {
       if (this.discovery === discovery) this.discovery = undefined
@@ -235,73 +358,106 @@ export class AntigravityNativeAdapter extends LlmAdapter {
       }
       throw failure('This message was already sent to Antigravity. Retry is disabled to prevent duplicate tool execution.', 'ACP_DUPLICATE_PROMPT')
     }
-    if (!session?.process || session.disconnected) {
-      await session?.close()
-      const route = parseSubagentRoute(config.subagentRoute)
-      let bridge
-      if (route) {
-        try {
-          if (!isLocalDeployment(this.ctx)) throw new Error('Native DSH delegation requires a loopback-only DSH listener.')
-          bridge = await openSubagentBridge({ ctx: this.ctx, agent, route })
-        } catch (error) {
-          throw failure(`Native DSH delegation is unavailable: ${error.message}`, 'ACP_SUBAGENTS_UNAVAILABLE')
+    this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
+    this.clearIdleTimer(sessionId)
+    session = this.sessions.get(sessionId)
+    try {
+      if (!session?.process || session.disconnected) {
+        if (session) {
+          this.sessions.delete(sessionId)
+          await session.close()
         }
+        const route = parseSubagentRoute(config.subagentRoute)
+        let bridge
+        if (route) {
+          try {
+            if (!isLocalDeployment(this.ctx)) throw new Error('Native DSH delegation requires a loopback-only DSH listener.')
+            bridge = await openSubagentBridge({ ctx: this.ctx, agent, route })
+          } catch (error) {
+            throw failure(`Native DSH delegation is unavailable: ${error.message}`, 'ACP_SUBAGENTS_UNAVAILABLE')
+          }
+        }
+        try {
+          session = await NativeAcpSession.start({
+            runtime: this.ctx.subprocess,
+            config,
+            agent,
+            approval: this.ctx.get('approval'),
+            cwd,
+            sessionId: binding?.agySessionId,
+            bridge,
+            onDisconnect: exitedSession => {
+              if (this.sessions.get(sessionId) === exitedSession) {
+                this.clearIdleTimer(sessionId)
+                this.sessions.delete(sessionId)
+              }
+            },
+          })
+          this.assertGeneration(generation)
+        } catch (error) {
+          await session?.close()
+          throw classify(error)
+        }
+        this.touchSession(sessionId, session)
+        this.evictExcessSessions(sessionId)
+      } else {
+        this.touchSession(sessionId, session)
       }
+      const pendingMessages = userMessages.slice(previousCount)
+      if (hasActiveImages(pendingMessages) && !session.promptCapabilities?.image) {
+        throw failure('This Antigravity CLI version does not support image attachments.', 'ACP_IMAGE_UNSUPPORTED')
+      }
+      let promptBlocks
       try {
-        session = await NativeAcpSession.start({
-          runtime: this.ctx.subprocess,
-          config,
-          agent,
-          approval: this.ctx.get('approval'),
-          cwd,
-          sessionId: binding?.agySessionId,
-          bridge,
+        promptBlocks = await buildPromptBlocks(pendingMessages, {
+          attachments: this.ctx.get('attachments'),
+          imageTarget: ref => this.imageRequestTarget(options.provider, options.model, ref),
+          signal: options.signal,
         })
-        this.assertGeneration(generation)
       } catch (error) {
-        await session?.close()
+        if (error instanceof LlmError) throw error
+        if (options.signal?.aborted) throw failure('Antigravity generation was cancelled.', 'ABORTED')
+        throw failure('Could not read an attached image from DSH storage.', 'ACP_ATTACHMENT_READ_FAILED')
+      }
+      this.assertGeneration(generation)
+      if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
+      try {
+        await session.applySelection(options.model, options.reasoningEffort)
+        this.assertGeneration(generation)
+        binding = {
+          agySessionId: session.sessionId,
+          cwd,
+          forwardedUserCount: userMessages.length,
+          lastUserSignature: messageSignature(userMessages.at(-1)),
+        }
+        await this.store.put(sessionId, binding)
+        this.assertGeneration(generation)
+        yield* session.prompt(promptBlocks, options.signal)
+      } catch (error) {
         throw classify(error)
       }
-      this.sessions.set(sessionId, session)
-    }
-    const pendingMessages = userMessages.slice(previousCount)
-    if (hasActiveImages(pendingMessages) && !session.promptCapabilities?.image) {
-      throw failure('This Antigravity CLI version does not support image attachments.', 'ACP_IMAGE_UNSUPPORTED')
-    }
-    let promptBlocks
-    try {
-      promptBlocks = await buildPromptBlocks(pendingMessages, {
-        attachments: this.ctx.get('attachments'),
-        imageTarget: ref => this.imageRequestTarget(options.provider, options.model, ref),
-        signal: options.signal,
-      })
-    } catch (error) {
-      if (error instanceof LlmError) throw error
-      if (options.signal?.aborted) throw failure('Antigravity generation was cancelled.', 'ABORTED')
-      throw failure('Could not read an attached image from DSH storage.', 'ACP_ATTACHMENT_READ_FAILED')
-    }
-    this.assertGeneration(generation)
-    if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
-    try {
-      await session.applySelection(options.model, options.reasoningEffort)
-      this.assertGeneration(generation)
-      binding = {
-        agySessionId: session.sessionId,
-        cwd,
-        forwardedUserCount: userMessages.length,
-        lastUserSignature: messageSignature(userMessages.at(-1)),
+    } finally {
+      const remaining = (this.activePrompts.get(sessionId) ?? 1) - 1
+      if (remaining > 0) this.activePrompts.set(sessionId, remaining)
+      else {
+        this.activePrompts.delete(sessionId)
+        if (session && this.sessions.get(sessionId) === session) {
+          if (session.disconnected || !session.process) {
+            this.sessions.delete(sessionId)
+          } else {
+            this.touchSession(sessionId, session)
+            this.scheduleIdleEviction(sessionId, session)
+          }
+        }
+        this.evictExcessSessions(sessionId)
       }
-      await this.store.put(sessionId, binding)
-      this.assertGeneration(generation)
-      yield* session.prompt(promptBlocks, options.signal)
-    } catch (error) {
-      throw classify(error)
     }
   }
 
   async dispose() {
     this.disposed = true
     this.configGeneration += 1
+    for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
     await Promise.allSettled([

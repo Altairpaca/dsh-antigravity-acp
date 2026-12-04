@@ -21,7 +21,7 @@ export class NativeAcpSession {
     this.activeUpdate = undefined
   }
 
-  static async start({ runtime, config, agent, approval, cwd, sessionId, bridge }) {
+  static async start({ runtime, config, agent, approval, cwd, sessionId, bridge, onDisconnect }) {
     let session
     let process
     try {
@@ -32,7 +32,10 @@ export class NativeAcpSession {
         onUpdate: params => session?.handleUpdate(params),
         onPermission: params => session ? session.onPermission(params) : cancelledPermission,
         onExit: () => {
-          if (session) session.disconnected = new Error('Antigravity disconnected')
+          if (session) {
+            session.disconnected = new Error('Antigravity disconnected')
+            onDisconnect?.(session)
+          }
           void bridge?.close().catch(() => {})
         },
       })
