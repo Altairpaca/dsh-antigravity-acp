@@ -39,6 +39,10 @@ window.__ModuleLoader__.load({
         binaryPath: 'agy executable',
         binaryPathHint: 'Executable name or absolute path of the existing Antigravity CLI.',
         invalidBinaryPath: 'Enter an executable name or path',
+        subagentRoute: 'Native DSH subagent model',
+        subagentRouteHint: 'Enter a DSH provider/model to let agy delegate in this workspace. Leave blank to disable delegation.',
+        invalidSubagentRoute: 'Enter a non-Antigravity DSH provider/model',
+        failedReasoning: 'Thinking from interrupted Antigravity response',
         sandbox: 'Use the agy sandbox',
         sandboxHint: 'Pass --sandbox to every agy acp process.',
         allowNonLocalhost: 'Allow non-localhost deployments',
@@ -86,6 +90,10 @@ window.__ModuleLoader__.load({
         binaryPath: 'agy 可执行文件',
         binaryPathHint: '现有 Antigravity CLI 的可执行文件名或绝对路径。',
         invalidBinaryPath: '请输入可执行文件名或路径',
+        subagentRoute: 'DSH 原生子代理模型',
+        subagentRouteHint: '填写 DSH 的 provider/model，允许 agy 在当前工作区派发原生子代理。留空关闭。',
+        invalidSubagentRoute: '请输入非 Antigravity 的 DSH provider/model',
+        failedReasoning: 'Antigravity 中断前的思考',
         sandbox: '使用 agy 沙箱',
         sandboxHint: '向每个 agy acp 进程传递 --sandbox。',
         allowNonLocalhost: '允许非 localhost 部署',
@@ -112,6 +120,7 @@ window.__ModuleLoader__.load({
         discoveryWorkspace: value.discoveryWorkspace ?? '',
         sandbox: value.sandbox !== false,
         allowNonLocalhost: value.allowNonLocalhost === true,
+        subagentRoute: value.subagentRoute ?? '',
         requestTimeoutMs: String(value.requestTimeoutMs ?? ''),
         stopGraceMs: String(value.stopGraceMs ?? ''),
         contextWindow: String(value.contextWindow ?? ''),
@@ -122,6 +131,10 @@ window.__ModuleLoader__.load({
     function validation(draft) {
       const errors = {}
       if (!draft.binaryPath.trim()) errors.binaryPath = true
+      if (draft.subagentRoute.trim()) {
+        const route = /^([\w.-]+)\/([^\s]+)$/.exec(draft.subagentRoute.trim())
+        if (!route || /antigravity|(^|[-_.])agy($|[-_.])/i.test(route[1])) errors.subagentRoute = true
+      }
       for (const key of numberFields) {
         const value = Number(draft[key])
         if (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647) errors[key] = true
@@ -133,9 +146,9 @@ window.__ModuleLoader__.load({
       const ops = []
       for (const [key, edit] of Object.entries(edits)) {
         if (edit.value === host[key]) continue
-        if (key === 'discoveryWorkspace') {
+        if (key === 'discoveryWorkspace' || key === 'subagentRoute') {
           ops.push(edit.value.trim()
-            ? { op: 'set', path: [key], value: edit.value }
+            ? { op: 'set', path: [key], value: key === 'subagentRoute' ? edit.value.trim() : edit.value }
             : { op: 'unset', path: [key] })
         } else {
           ops.push({ op: 'set', path: [key], value: numberFields.includes(key) ? Number(edit.value) : edit.value })
@@ -374,6 +387,19 @@ window.__ModuleLoader__.load({
             onChange: value => edit('allowNonLocalhost', value),
           }),
         ),
+        h(Group, { title: t('subagentRoute') },
+          h(TextField, {
+            id: 'antigravity-subagentRoute',
+            label: t('subagentRoute'),
+            hint: t('subagentRouteHint'),
+            invalidLabel: t('invalidSubagentRoute'),
+            invalid: errors.subagentRoute,
+            value: draft.subagentRoute,
+            disabled: saving,
+            readOnly: !props.writable,
+            onChange: value => edit('subagentRoute', value),
+          }),
+        ),
         h(Group, { title: t('limitsGroup') },
           numberFields.map(key => h(TextField, {
             key,
@@ -496,12 +522,106 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion: reduce) { .agy-native-thumb { transition: none; } .agy-native-spinner { animation-duration: 1600ms; } }
     `
 
+    const PROVIDER = 'antigravity-native'
+    const ROUTE = 'antigravity-native/request-route'
+    const KIND = 'antigravity-native/failed-reasoning'
+    const SLOT = 'conversation.chat.node'
+    const startMatch = event => ({ id: String(event.seq), role: 'start' })
+    const unchanged = context => context.state
+    function failedReasoning(stream) {
+      if (!Array.isArray(stream)) return []
+      const blocks = new Map()
+      let finish
+      function reasoningBlock(index) {
+        if (!Number.isSafeInteger(index) || index < 0) return undefined
+        if (!blocks.has(index)) blocks.set(index, { parts: [] })
+        return blocks.get(index)
+      }
+      function append(index, texts) {
+        if (!Array.isArray(texts) || !texts.every(text => typeof text === 'string')) return
+        const block = reasoningBlock(index)
+        if (block && block.final === undefined) {
+          for (const text of texts) block.parts.push(text)
+        }
+      }
+      for (const record of stream) {
+        if (record?.type === 'reasoning-chunks') {
+          append(record.index, record.texts)
+          continue
+        }
+        if (record?.type !== 'chunk') continue
+        const chunk = record.chunk
+        switch (chunk?.type) {
+          case 'block-start':
+            if (chunk.blockType === 'reasoning') reasoningBlock(chunk.index)
+            break
+          case 'reasoning-delta':
+            append(chunk.index, [chunk.text])
+            break
+          case 'block-end': {
+            if (chunk.block?.type !== 'reasoning' || typeof chunk.block.text !== 'string') break
+            const block = reasoningBlock(chunk.index)
+            if (block && block.final === undefined) block.final = chunk.block.text
+            break
+          }
+          case 'finish':
+            finish = chunk.reason?.kind
+            break
+        }
+      }
+      if (finish !== 'error' && finish !== 'aborted') return []
+      return [...blocks.values()].map(block => block.final ?? block.parts.join('')).filter(text => text.trim() !== '')
+    }
+    /** Add a display-only row for Antigravity reasoning retained in failed attempts. */
+    function registerFailedReasoning(ctx, label) {
+      ctx.uiConversation.events.register({
+        kind: ROUTE,
+        match: { 'request/header': startMatch },
+        start: (_context, { event }) => ({ provider: event.data?.header?.config?.provider }),
+        update: unchanged,
+      })
+      ctx.uiConversation.events.register({
+        kind: KIND,
+        target: 'chat',
+        match: { 'assistant/attempt': startMatch },
+        start: (_context, { event }, reader) => ({
+          blocks: reader.previous(ROUTE)?.state?.provider === PROVIDER ? failedReasoning(event.data?.stream) : [],
+        }),
+        update: unchanged,
+        buildViewNode(context) {
+          const blocks = context.state?.blocks
+          if (!blocks?.length || !context.start) return null
+          return {
+            key: context.key,
+            kind: KIND,
+            id: context.id,
+            target: 'chat',
+            anchorSeq: context.start.event.seq,
+            location: context.start.location,
+            visibility: 'visible',
+            groupTree: 'process',
+            data: { blocks },
+          }
+        },
+      })
+      const h = React.createElement
+      const FailedReasoning = ({ node, locale }) => h('details', null,
+        h('summary', null, label(locale)),
+        node.data.blocks.map((text, index) => h('p', {
+          key: index,
+          style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+        }, text)),
+      )
+      ctx.slots.inject(SLOT, () => ctx.slots.register({ name: SLOT, key: KIND }, FailedReasoning))
+    }
+
     return {
       inject: ['slots', 'locale', 'configForms'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'antigravity-native: settings copy')
         const form = ctx.configForms.get(configNamespace)
         const t = ctx.locale.bind(namespace)
+        ctx.inject(['uiConversation'], scope => registerFailedReasoning(scope, () => t('failedReasoning')))
         ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: configNamespace,

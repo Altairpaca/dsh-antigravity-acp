@@ -1,7 +1,9 @@
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import { RequestError } from '@agentclientprotocol/sdk'
-import { resolveDiscoveryWorkspace, snapshotConfig } from './config.js'
+import { parseSubagentRoute, resolveDiscoveryWorkspace, snapshotConfig } from './config.js'
 import { isLocalDeployment } from './deployment.js'
+import { AntigravityError } from './errors.js'
+import { openSubagentBridge } from './subagent-bridge.js'
 import { AcpProcess } from './acp-process.js'
 import { NativeAcpSession } from './native-session.js'
 import {
@@ -22,6 +24,7 @@ function failure(message, code) {
 
 function classify(error) {
   if (error instanceof LlmError) return error
+  if (error instanceof AntigravityError) return failure(error.message, error.code)
   if (error instanceof RequestError) {
     if (error.code === -32000) {
       return failure('Sign in with the official agy outside DSH, then retry. This plugin never starts authentication.', 'ACP_AUTH_REQUIRED')
@@ -214,24 +217,6 @@ export class AntigravityNativeAdapter extends LlmAdapter {
     if (!binding && userMessages.length !== 1) {
       throw failure('An existing DSH Session cannot switch to Antigravity. Start a new Session instead.', 'ACP_MODEL_FAMILY_LOCKED')
     }
-    if (!session) {
-      const started = await NativeAcpSession.start({
-        runtime: this.ctx.subprocess,
-        config,
-        agent,
-        approval: this.ctx.get('approval'),
-        cwd,
-        sessionId: binding?.agySessionId,
-      })
-      try {
-        this.assertGeneration(generation)
-      } catch (error) {
-        await started.close()
-        throw error
-      }
-      session = started
-      this.sessions.set(sessionId, session)
-    }
     if (binding && binding.cwd !== cwd) {
       throw failure('The workspace of an Antigravity-bound Session cannot change. Start a new Session in the other directory.', 'ACP_WORKSPACE_CHANGED')
     }
@@ -243,7 +228,41 @@ export class AntigravityNativeAdapter extends LlmAdapter {
       throw failure('The DSH history no longer matches the agy history. Start a new Antigravity Session instead.', 'ACP_HISTORY_DIVERGED')
     }
     if (userMessages.length === previousCount) {
+      const source = options.messages.filter(message => message.role === 'user').at(-1)?.source
+      if (source?.kind === 'subagent-settled' && session?.bridge?.ownsChild(source.senderSessionId)) {
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
       throw failure('This message was already sent to Antigravity. Retry is disabled to prevent duplicate tool execution.', 'ACP_DUPLICATE_PROMPT')
+    }
+    if (!session?.process || session.disconnected) {
+      await session?.close()
+      const route = parseSubagentRoute(config.subagentRoute)
+      let bridge
+      if (route) {
+        try {
+          if (!isLocalDeployment(this.ctx)) throw new Error('Native DSH delegation requires a loopback-only DSH listener.')
+          bridge = await openSubagentBridge({ ctx: this.ctx, agent, route })
+        } catch (error) {
+          throw failure(`Native DSH delegation is unavailable: ${error.message}`, 'ACP_SUBAGENTS_UNAVAILABLE')
+        }
+      }
+      try {
+        session = await NativeAcpSession.start({
+          runtime: this.ctx.subprocess,
+          config,
+          agent,
+          approval: this.ctx.get('approval'),
+          cwd,
+          sessionId: binding?.agySessionId,
+          bridge,
+        })
+        this.assertGeneration(generation)
+      } catch (error) {
+        await session?.close()
+        throw classify(error)
+      }
+      this.sessions.set(sessionId, session)
     }
     const pendingMessages = userMessages.slice(previousCount)
     if (hasActiveImages(pendingMessages) && !session.promptCapabilities?.image) {

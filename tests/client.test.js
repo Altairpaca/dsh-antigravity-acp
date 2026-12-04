@@ -36,14 +36,14 @@ async function loadClient() {
     useEffect: () => {},
   }
   const ReactDOM = { createPortal: (node, container) => ({ node, container }) }
-  const plugin = definition.factory(name => {
+  const entry = definition.factory(name => {
     if (name === 'react-dom') return ReactDOM
     if (name !== 'react') throw new Error(`Unexpected module request: ${name}`)
     return React
   })
   return {
     definition,
-    plugin,
+    plugin: { ...entry, apply: ctx => entry.apply({ inject: () => {}, ...ctx }) },
     beginRender: () => { hookIndex = 0 },
   }
 }
