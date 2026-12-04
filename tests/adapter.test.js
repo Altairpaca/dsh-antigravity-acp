@@ -413,3 +413,37 @@ test('summarizes image attachments as text in title Utility Sessions without sen
     delete process.env.FAKE_AGY_PROMPT_JSON_LOG
   }
 })
+
+test('streams ACP tool calls and plans into reasoning by default and respects showToolUpdates=false', async () => {
+  const enabled = await fixture({ showToolUpdates: true })
+  try {
+    const chunks = await collect(enabled.adapter, options(enabled.sessionId, [
+      { role: 'user', content: [{ type: 'text', text: 'run tools now' }] },
+    ]))
+    const reasoning = chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
+    const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+    assert.equal(text, 'tools done')
+    assert(reasoning.includes('Checking files first.\n\n▸ [execute · run_command] ls -la\n\n'))
+    assert(reasoning.includes('✓ [execute · run_command] ls -la\n\n'))
+    assert(reasoning.includes('Plan (1/1):\n- [x] Inspect workspace\n\n'))
+  } finally {
+    await enabled.adapter.dispose()
+    await rm(enabled.cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+
+  const disabled = await fixture({ showToolUpdates: false })
+  try {
+    const chunks = await collect(disabled.adapter, options(disabled.sessionId, [
+      { role: 'user', content: [{ type: 'text', text: 'run tools now' }] },
+    ]))
+    const reasoning = chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
+    assert.equal(reasoning, 'Checking files first.')
+  } finally {
+    await disabled.adapter.dispose()
+    await rm(disabled.cwd, { recursive: true, force: true })
+    delete process.env.FAKE_AGY_PROMPT_LOG
+    delete process.env.FAKE_AGY_PROMPT_JSON_LOG
+  }
+})

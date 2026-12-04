@@ -2,6 +2,7 @@ import z from '@deepseek-ai/schemastery'
 
 export const Config = z.object({
   generateTitle: z.boolean().default(false).volatile(),
+  showToolUpdates: z.boolean().default(true).volatile(),
   binaryPath: z.string().default('agy').volatile(),
   discoveryWorkspace: z.string().volatile(),
   sandbox: z.boolean().default(true).volatile(),
@@ -13,7 +14,7 @@ export const Config = z.object({
 })
 
 const configKeys = [
-  'generateTitle', 'binaryPath', 'discoveryWorkspace', 'sandbox', 'allowNonLocalhost',
+  'generateTitle', 'showToolUpdates', 'binaryPath', 'discoveryWorkspace', 'sandbox', 'allowNonLocalhost',
   'requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes',
 ]
 const numericKeys = new Set(['requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes'])
@@ -29,7 +30,7 @@ function validateField(key, value) {
     }
     return
   }
-  if (key === 'generateTitle' || key === 'sandbox' || key === 'allowNonLocalhost') {
+  if (key === 'generateTitle' || key === 'showToolUpdates' || key === 'sandbox' || key === 'allowNonLocalhost') {
     if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean`)
     return
   }

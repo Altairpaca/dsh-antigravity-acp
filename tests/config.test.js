@@ -5,6 +5,7 @@ import { Config, resolveConfig, resolveDiscoveryWorkspace, snapshotConfig } from
 test('leaves discoveryWorkspace unset by default and resolves the fallback explicitly', () => {
   const config = resolveConfig()
   assert.equal(config.generateTitle, false)
+  assert.equal(config.showToolUpdates, true)
   assert.equal(config.allowNonLocalhost, false)
   assert.equal(config.discoveryWorkspace, undefined)
   assert.equal(resolveDiscoveryWorkspace(config), process.cwd())
@@ -19,7 +20,7 @@ test('honors an explicit discoveryWorkspace and rejects a blank override', () =>
 
 test('exposes every preference as a live-editable volatile field', () => {
   const keys = [
-    'generateTitle', 'binaryPath', 'discoveryWorkspace', 'sandbox', 'allowNonLocalhost',
+    'generateTitle', 'showToolUpdates', 'binaryPath', 'discoveryWorkspace', 'sandbox', 'allowNonLocalhost',
     'requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes',
   ]
   assert.deepEqual(Object.keys(Config.dict).sort(), keys.sort())
@@ -29,6 +30,7 @@ test('exposes every preference as a live-editable volatile field', () => {
 test('keeps Loader-owned references and reads their current validated values', () => {
   const values = {
     generateTitle: true,
+    showToolUpdates: true,
     binaryPath: 'agy',
     discoveryWorkspace: undefined,
     sandbox: true,

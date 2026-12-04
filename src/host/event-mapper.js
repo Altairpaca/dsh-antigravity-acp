@@ -1,8 +1,11 @@
 import { MarkdownFileLinkRewriter } from './file-links.js'
+import { ProcessTracker } from './process-updates.js'
 
 export class EventMapper {
-  constructor() {
+  constructor({ showToolUpdates = true } = {}) {
     this.blocks = new Map()
+    this.showToolUpdates = showToolUpdates
+    this.process = showToolUpdates ? new ProcessTracker() : undefined
   }
 
   get hasText() {
@@ -11,9 +14,21 @@ export class EventMapper {
   }
 
   update(update) {
-    if (update.sessionUpdate !== 'agent_message_chunk' && update.sessionUpdate !== 'agent_thought_chunk') return []
-    if (update.content.type !== 'text' || !update.content.text) return []
-    const type = update.sessionUpdate === 'agent_thought_chunk' ? 'reasoning' : 'text'
+    if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') {
+      if (update.content?.type !== 'text' || !update.content.text) return []
+      const type = update.sessionUpdate === 'agent_thought_chunk' ? 'reasoning' : 'text'
+      return this.#appendChunk(type, update.content.text)
+    }
+    if (!this.process) return []
+    const summary = this.process.consume(update)
+    if (!summary) return []
+    const block = this.blocks.get('reasoning')
+    const tail = block ? `${block.text}${block.rewriter.pending}` : ''
+    const leading = !tail ? '' : tail.endsWith('\n\n') ? '' : tail.endsWith('\n') ? '\n' : '\n\n'
+    return this.#appendChunk('reasoning', `${leading}${summary}\n\n`)
+  }
+
+  #appendChunk(type, rawText) {
     const chunks = []
     let block = this.blocks.get(type)
     if (!block) {
@@ -21,7 +36,7 @@ export class EventMapper {
       this.blocks.set(type, block)
       chunks.push({ type: 'block-start', index: block.index, blockType: type })
     }
-    const text = block.rewriter.push(update.content.text)
+    const text = block.rewriter.push(rawText)
     if (text) {
       block.text += text
       chunks.push(type === 'text'

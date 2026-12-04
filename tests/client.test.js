@@ -50,6 +50,7 @@ async function loadClient() {
 
 const acceptedValue = {
   generateTitle: true,
+  showToolUpdates: true,
   binaryPath: 'agy',
   discoveryWorkspace: '/tmp/discovery',
   sandbox: true,
@@ -152,6 +153,9 @@ test('settings editor disables only discovery editing when titles are off', asyn
     assert(find(tree, node => node.props?.id === `antigravity-${key}`), `Missing numeric field ${key}`)
   }
   assert(find(tree, node => node.props?.id === 'antigravity-sandbox'))
+  const toolSwitch = find(tree, node => node.props?.id === 'antigravity-showToolUpdates')
+  assert(toolSwitch)
+  assert.equal(toolSwitch.props.checked, true)
   const remoteSwitch = find(tree, node => node.props?.id === 'antigravity-allowNonLocalhost')
   assert(remoteSwitch)
   assert.equal(remoteSwitch.props.checked, false)

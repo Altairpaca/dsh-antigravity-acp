@@ -166,3 +166,125 @@ test('EventMapper flushes dangling trailing bracket on end_turn without empty re
     { type: 'block-end', index: 0, block: { type: 'text', text: '[' } },
   ])
 })
+
+test('EventMapper formats tool_call, tool_call_update, locations, and plans into reasoning without setting hasText', () => {
+  const mapper = new EventMapper()
+  const events = []
+
+  events.push(...mapper.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 't1',
+    kind: 'read',
+    name: 'read_file',
+    title: 'Read acp-process.js',
+    status: 'in_progress',
+    locations: [{ path: 'file:///Users/river/src/acp-process.js', line: 12 }],
+  }))
+  assert.equal(mapper.hasText, false)
+
+  // Identical in_progress update does not duplicate lines; updated title does
+  assert.deepEqual(mapper.update({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 't1',
+    status: 'in_progress',
+  }), [])
+  events.push(...mapper.update({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 't1',
+    title: 'Read acp-process.js (lines 1-50)',
+    status: 'in_progress',
+  }))
+
+  // Terminal completion + duplicate completion ignored
+  events.push(...mapper.update({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 't1',
+    status: 'completed',
+    rawOutput: { exit_code: 2 },
+  }))
+  assert.deepEqual(mapper.update({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 't1',
+    status: 'completed',
+  }), [])
+
+  // Failed tool call includes concise error summary
+  events.push(...mapper.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 't2',
+    kind: 'execute',
+    name: 'run_command',
+    title: 'npm test',
+    status: 'failed',
+    content: [{ type: 'content', content: { type: 'text', text: 'ENOENT:\nmissing script' } }],
+  }))
+
+  // Plan deduplication and plan_update
+  const planEntries = [
+    { content: 'Check mapper', priority: 'high', status: 'completed' },
+    { content: 'Run tests', priority: 'medium', status: 'in_progress' },
+  ]
+  events.push(...mapper.update({ sessionUpdate: 'plan', entries: planEntries }))
+  assert.deepEqual(mapper.update({ sessionUpdate: 'plan', entries: planEntries }), [])
+  events.push(...mapper.update({
+    sessionUpdate: 'plan_update',
+    plan: { type: 'markdown', markdown: 'All tasks done.' },
+  }))
+
+  // Followed by thought and answer text
+  events.push(...mapper.update({
+    sessionUpdate: 'agent_thought_chunk',
+    content: { type: 'text', text: 'Ready to reply.' },
+  }))
+  events.push(...mapper.update({
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: 'Done.' },
+  }))
+  assert.equal(mapper.hasText, true)
+  events.push(...mapper.end())
+
+  const reasoningEnd = events.find(event => event.type === 'block-end' && event.block.type === 'reasoning')
+  const textEnd = events.find(event => event.type === 'block-end' && event.block.type === 'text')
+  assert.equal(textEnd.block.text, 'Done.')
+  assert.equal(reasoningEnd.block.text, [
+    '▸ [read · read_file] Read acp-process.js',
+    '- [/Users/river/src/acp-process.js:12](/Users/river/src/acp-process.js#L12)',
+    '',
+    '▸ [read · read_file] Read acp-process.js (lines 1-50)',
+    '',
+    '✓ [read · read_file] Read acp-process.js (lines 1-50) (exit 2)',
+    '',
+    '✗ [execute · run_command] npm test — ENOENT: missing script',
+    '',
+    'Plan (1/2):',
+    '- [x] Check mapper',
+    '- [~] Run tests',
+    '',
+    'Plan:',
+    'All tasks done.',
+    '',
+    'Ready to reply.',
+  ].join('\n'))
+})
+
+test('EventMapper ignores tool and plan updates when showToolUpdates is false', () => {
+  const mapper = new EventMapper({ showToolUpdates: false })
+  assert.deepEqual(mapper.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 't1',
+    kind: 'execute',
+    name: 'run_command',
+    title: 'ls',
+    status: 'in_progress',
+  }), [])
+  assert.deepEqual(mapper.update({
+    sessionUpdate: 'plan',
+    entries: [{ content: 'Step 1', priority: 'high', status: 'pending' }],
+  }), [])
+  const thought = mapper.update({
+    sessionUpdate: 'agent_thought_chunk',
+    content: { type: 'text', text: 'Thinking only.' },
+  })
+  assert.equal(thought.length, 2)
+  assert.equal(mapper.end().length, 1)
+})

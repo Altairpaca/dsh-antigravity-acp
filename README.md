@@ -1,5 +1,7 @@
 # Antigravity native ACP
 
+[![npm version](https://img.shields.io/npm/v/dsh-antigravity-native)](https://www.npmjs.com/package/dsh-antigravity-native)
+
 English | [中文](README.zh.md)
 
 A DSH bundle that exposes existing Antigravity CLI logins through the native model selector, Workspace, Session list, and Chat. It is an append-only ACP client, not a DSH-history replay adapter or a subagent bridge.
@@ -42,7 +44,7 @@ The first prompt creates an agy Session in the DSH Session's current working dir
 
 ## History and tools
 
-DSH stores the messages needed for native Chat. Antigravity independently owns the model context and tool history. Only new user messages are forwarded; prior DSH history, system prompts, and DSH tool declarations are not sent to agy. ACP text and reasoning blocks become ordinary DSH stream chunks, and Markdown `file://` links, images, autolinks, and reference definitions emitted by agy (outside fenced code blocks and inline code) are rewritten in-stream to local filesystem paths with `#L...` line ranges so DSH opens them in preview. ACP tool notifications are not re-executed or duplicated as DSH tool calls. Permission requests use DSH's approval service and allow only one matching action.
+DSH stores the messages needed for native Chat. Antigravity independently owns the model context and tool history. Only new user messages are forwarded; prior DSH history, system prompts, and DSH tool declarations are not sent to agy. ACP text and reasoning blocks become ordinary DSH stream chunks, and Markdown `file://` links, images, autolinks, and reference definitions emitted by agy (outside fenced code blocks and inline code) are rewritten in-stream to local filesystem paths with `#L...` line ranges so DSH opens them in preview. ACP tool notifications are not re-executed or duplicated as DSH tool calls; when `showToolUpdates` is enabled, compact tool call and plan status summaries are appended into the collapsible thinking (`reasoning`) stream. Permission requests use DSH's approval service and allow only one matching action.
 
 Duplicate retries, history edits, forks, regeneration, and DSH compaction are rejected instead of replaying an uncertain task. Title generation uses an independent agy Utility Session. When `generateTitle` is off, the plugin declines Antigravity title requests before starting that session and DSH retains its fallback title; the title service may record the declined automatic request in Host logs. ACP initialization reports the real `dsh-antigravity-native` package name and version, not Zed or another editor identity.
 
@@ -59,6 +61,7 @@ The `discoveryWorkspace` editor is enabled while title generation is on. Turning
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `generateTitle` | `false` | Allow model-backed DSH titles through an independent agy Utility Session after risk confirmation; when off, DSH retains its fallback title |
+| `showToolUpdates` | `true` | Append compact ACP tool call and plan progress summaries into the collapsible thinking section |
 | `binaryPath` | `agy` | Existing Antigravity CLI executable |
 | `discoveryWorkspace` | — | Optional workspace for model discovery and utility requests; when unset, the DSH process working directory is used. Ordinary agy Sessions always use their own DSH Session workspace. The settings editor is locked while titles are off, but a saved path remains effective |
 | `sandbox` | `true` | Pass `--sandbox` to `agy acp` |
@@ -76,7 +79,7 @@ The plugin adds no text to DSH-native model routes. For an Antigravity-bound Ses
 
 - Existing agy Sessions are not imported.
 - Editing, forking, regeneration, and DSH compaction are rejected for bound Sessions.
-- Rich ACP tool cards, diffs, plans, and artifacts are not rendered; native running status and assistant content remain available.
+- Full interactive ACP tool cards, diffs, and artifacts are not rendered; when `showToolUpdates` is enabled, compact tool call and plan status summaries appear in the collapsible thinking section alongside native running status and assistant content.
 - Image attachments (PNG, JPEG, WebP, GIF) are forwarded as ACP image blocks when both `agy` and DSH's attachment store support them; non-image file attachments are not forwarded natively.
 - Model-family filtering in the picker is supplemented by automatic selection restoration and execution-time rejection rather than a Core selection hook.
 - This integration has no Google or DeepSeek endorsement. Personal-subscription use remains subject to Google's terms and product-specific clarifications.

@@ -1,5 +1,7 @@
 # Antigravity native ACP
 
+[![npm version](https://img.shields.io/npm/v/dsh-antigravity-native)](https://www.npmjs.com/package/dsh-antigravity-native)
+
 [English](README.md) | 中文
 
 一个把现有 Antigravity CLI 登录接入 DSH 原生模型选择器、工作区、Session 列表和 Chat 的插件。它是只追加消息的 ACP 客户端，不会向 agy 重放 DSH 历史，也不是子 Agent 桥接器。
@@ -42,7 +44,7 @@ dsh plugin --profile desktop add dsh-antigravity-native
 
 ## 历史与工具
 
-DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块；agy 返回的 Markdown `file://` 链接、图片、自动链接与引用定义（代码块和行内代码之外）会在流式输出中改写为带 `#L...` 行号的本地文件路径，使 DSH 可直接跳转并在侧边栏预览。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用。权限请求使用 DSH 的审批服务，每次最多只允许一个匹配操作。
+DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文和工具历史。插件只转发新的用户消息，不会把之前的 DSH 历史、系统提示词或 DSH 工具声明发送给 agy。ACP 文本和思考块会转换为普通的 DSH 流式消息块；agy 返回的 Markdown `file://` 链接、图片、自动链接与引用定义（代码块和行内代码之外）会在流式输出中改写为带 `#L...` 行号的本地文件路径，使 DSH 可直接跳转并在侧边栏预览。ACP 工具通知不会重复执行，也不会重复转换为 DSH 工具调用；开启 `showToolUpdates` 时，精简的工具调用与 Plan 进度摘要会追加到可折叠的思考过程（`reasoning`）流中展示。权限请求使用 DSH 的审批服务，每次最多只允许一个匹配操作。
 
 重复重试、历史编辑、分叉、重生成和 DSH Compaction 都会被拒绝，避免重新执行结果不确定的任务。标题生成使用独立的 agy Utility Session。关闭 `generateTitle` 后，插件会在创建该 Session 前拒绝 Antigravity 标题请求，DSH 保留回退标题；标题服务可能在 Host 日志中记录这次被拒绝的自动请求。ACP 初始化报告真实的 `dsh-antigravity-native` 包名和版本，不会冒充 Zed 或其他编辑器。
 
@@ -59,6 +61,7 @@ DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文�
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `generateTitle` | `false` | 风险确认后，允许通过独立 agy Utility Session 生成模型驱动的 DSH 标题；关闭后保留 DSH 回退标题 |
+| `showToolUpdates` | `true` | 将精简的 ACP 工具调用与 Plan 进度摘要追加到可折叠思考过程中展示 |
 | `binaryPath` | `agy` | 现有 Antigravity CLI 可执行文件 |
 | `discoveryWorkspace` | — | 可选的模型发现与 Utility 请求工作区。未设置时使用 DSH 进程工作目录；普通 agy Session 始终使用对应 DSH Session 的工作区。标题关闭时编辑器锁定，但已保存路径仍然生效 |
 | `sandbox` | `true` | 向 `agy acp` 传递 `--sandbox` |
@@ -76,7 +79,7 @@ DSH 保存原生 Chat 所需的消息。Antigravity 独立拥有模型上下文�
 
 - 尚未导入已有 agy Session。
 - 绑定 Session 不支持编辑、分叉、重生成和 DSH Compaction。
-- 不渲染完整的 ACP 工具卡片、差异、计划和 Artifacts；原生运行状态与助手内容仍然可见。
+- 不渲染完整的交互式 ACP 工具卡片、差异视图和 Artifacts；开启 `showToolUpdates` 时会在可折叠思考过程中展示精简的工具调用与 Plan 进度摘要，原生运行状态与助手内容同样可用。
 - 当 `agy` 与 DSH 附件服务均可用时，支持图片附件（PNG、JPEG、WebP、GIF）通过 ACP 图片块原生发送；非图片文件附件尚未原生透传。
 - 模型选择器中的体系过滤通过自动恢复非法选择和执行前拒绝实现，而不是 Core 选择钩子。
 - 本集成未获得 Google 或 DeepSeek 的官方认可。个人订阅的使用仍需遵守 Google 当前条款和产品专项说明。

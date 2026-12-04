@@ -89,7 +89,7 @@ export class NativeAcpSession {
   async *prompt(input, signal) {
     if (!this.process) throw new Error('Antigravity process is unavailable')
     if (this.promptSignal) throw new Error('Antigravity prompt is already running')
-    const mapper = new EventMapper()
+    const mapper = new EventMapper({ showToolUpdates: this.config?.showToolUpdates !== false })
     const queue = []
     let wake
     let done = false

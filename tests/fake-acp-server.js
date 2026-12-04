@@ -65,6 +65,32 @@ reader.on('line', line => {
     pending.set(request.params.sessionId, respond)
     if (process.env.FAKE_AGY_PROMPT_LOG) appendFileSync(process.env.FAKE_AGY_PROMPT_LOG, `${text}\n---\n`)
     if (process.env.FAKE_AGY_PROMPT_JSON_LOG) appendFileSync(process.env.FAKE_AGY_PROMPT_JSON_LOG, `${JSON.stringify(blocks)}\n`)
+    if (text.includes('tools')) {
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking files first.' } })
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-1',
+        kind: 'execute',
+        name: 'run_command',
+        title: 'ls -la',
+        status: 'in_progress',
+      })
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-1',
+        kind: 'execute',
+        name: 'run_command',
+        title: 'ls -la',
+        status: 'completed',
+        rawOutput: { exit_code: 0 },
+      })
+      update({
+        sessionUpdate: 'plan',
+        entries: [{ content: 'Inspect workspace', priority: 'high', status: 'completed' }],
+      })
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tools done' } })
+      return respond({ stopReason: 'end_turn' })
+    }
     if (text.includes('permission')) {
       permissionResponse = () => {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'allowed' } })
