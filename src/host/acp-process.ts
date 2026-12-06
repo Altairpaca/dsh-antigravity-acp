@@ -1,5 +1,5 @@
 import { Readable, Writable } from 'node:stream'
-import { client, methods, ndJsonStream } from '@agentclientprotocol/sdk'
+import { client, methods, ndJsonStream, RequestError } from '@agentclientprotocol/sdk'
 import type { AcpMode } from '../shared/constants.ts'
 import { PLUGIN_ID } from '../shared/constants.ts'
 import type { AntigravityConfig } from './config.ts'
@@ -49,6 +49,9 @@ export interface AcpSessionResponse {
   readonly _meta?: Record<string, unknown>
 }
 
+// ACP resume acknowledges the supplied session ID and may omit it in its response.
+export type AcpResumeResponse = Omit<AcpSessionResponse, 'sessionId'> & { readonly sessionId?: string }
+
 export interface AcpPromptResponse {
   readonly stopReason: string
   readonly usage?: {
@@ -94,6 +97,7 @@ export interface AcpStartOptions {
   readonly config: Pick<AntigravityConfig, 'binaryPath' | 'sandbox' | 'autoApproveTools' | 'requestTimeoutMs' | 'stopGraceMs'>
   readonly cwd: string
   readonly env?: Record<string, string>
+  readonly signal?: AbortSignal
   readonly onUpdate: (params: Record<string, unknown>) => void
   readonly onPermission: (params: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>
   readonly onElicitation?: (params: AcpElicitationRequest) => Promise<AcpElicitationResponse> | AcpElicitationResponse
@@ -183,7 +187,11 @@ export class AcpProcess {
   }
 
   static async start(options: AcpStartOptions): Promise<AcpProcess> {
+    options.signal?.throwIfAborted()
     const executable = await options.runtime.resolveExecutable(options.config.binaryPath)
+    // The subprocess service may not support cancellation while resolving PATH.
+    // Do not launch a child if the owner cancelled (or timed out) in the meantime.
+    options.signal?.throwIfAborted()
     const args = acpArguments(options.config)
     const child = options.runtime.spawn({
       argv: [executable, ...args],
@@ -235,16 +243,19 @@ export class AcpProcess {
           },
         },
         options.config.requestTimeoutMs,
+        options.signal,
       )) as Record<string, unknown>
+      options.signal?.throwIfAborted()
       return proc
     } catch (error) {
       connection?.close()
       child.stdin.end()
       try {
-        await child.waitForExit(AbortSignal.timeout(options.config.stopGraceMs))
-      } catch {
-        child.terminate()
-        await child.waitForExit()
+        const exited = await child.waitForExit(AbortSignal.timeout(options.config.stopGraceMs)).catch(() => false)
+        if (!exited) {
+          child.terminate()
+          await child.waitForExit()
+        }
       } finally {
         child.stderr?.removeAllListeners?.()
       }
@@ -258,6 +269,7 @@ export class AcpProcess {
     timeoutMs?: number,
     signal?: AbortSignal,
   ): Promise<T> {
+    signal?.throwIfAborted()
     let timer: ReturnType<typeof setTimeout> | undefined
     let onAbort: (() => void) | undefined
     const rpcPromise = this.connection.agent.request(method, params) as Promise<T>
@@ -279,6 +291,11 @@ export class AcpProcess {
     })
     try {
       return await Promise.race([rpcPromise, interruption])
+    } catch (error) {
+      if (error instanceof Error && !(error instanceof RequestError) && error.message === 'ACP connection closed') {
+        throw new AntigravityError('ACP_DISCONNECTED', 'Antigravity closed its ACP transport.', { cause: error })
+      }
+      throw error
     } finally {
       if (timer) clearTimeout(timer)
       if (onAbort) signal?.removeEventListener('abort', onAbort)
@@ -310,6 +327,7 @@ export class AcpProcess {
     cwd: string,
     mcpServers: readonly AcpMcpServerSpec[] = [],
     options?: AcpNewSessionOptions,
+    signal?: AbortSignal,
   ): Promise<AcpSessionResponse> {
     const _meta = buildAntigravitySessionMeta(options)
     return this.request<AcpSessionResponse>(
@@ -320,6 +338,7 @@ export class AcpProcess {
         ...(_meta ? { _meta } : {}),
       },
       this.config.requestTimeoutMs,
+      signal,
     )
   }
 
@@ -328,9 +347,10 @@ export class AcpProcess {
     cwd: string,
     mcpServers: readonly AcpMcpServerSpec[] = [],
     options?: AcpNewSessionOptions,
-  ): Promise<AcpSessionResponse> {
+    signal?: AbortSignal,
+  ): Promise<AcpResumeResponse> {
     const _meta = buildAntigravitySessionMeta(options)
-    return this.request<AcpSessionResponse>(
+    return this.request<AcpResumeResponse>(
       methods.agent.session.resume,
       {
         sessionId,
@@ -339,6 +359,7 @@ export class AcpProcess {
         ...(_meta ? { _meta } : {}),
       },
       this.config.requestTimeoutMs,
+      signal,
     )
   }
 
@@ -378,11 +399,12 @@ export class AcpProcess {
     )
   }
 
-  setConfigOption(sessionId: string, configId: string, value: string): Promise<{ configOptions?: AcpConfigOption[] }> {
+  setConfigOption(sessionId: string, configId: string, value: string, signal?: AbortSignal): Promise<{ configOptions?: AcpConfigOption[] }> {
     return this.request<{ configOptions?: AcpConfigOption[] }>(
       methods.agent.session.setConfigOption,
       { sessionId, configId, value },
       this.config.requestTimeoutMs,
+      signal,
     )
   }
 

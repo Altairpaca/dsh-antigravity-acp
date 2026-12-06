@@ -5,6 +5,12 @@ Independent, full-featured Antigravity ACP plugin for [DeepSeek Harness (DSH)](h
 > **Independent Evolution & Attribution**
 > This repository evolves independently from [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT). Original MIT copyright notices are preserved in [LICENSE](./LICENSE).
 
+## Web settings and recovery
+
+Open **Antigravity ACP** in Settings for Connection & models, Current session, Subagents, and Advanced & diagnostics. The catalog shows its source and refresh time. If the plugin cannot confirm a reasoning level, AGY uses its own default. Unverified historical entries are informational only; the plugin never silently routes a prompt to another model or provider. Refresh also tells the DSH picker to reload its catalog.
+
+To change startup mode or MCP tools, first select an Antigravity model in a conversation that has not started its first turn. Saving a mode records a startup preference, not confirmation from AGY. A draft cannot grant tools or writes outside the active profile's policy. Advanced profile settings use DSH's own plugin configuration form and do not edit the current draft's choices.
+
 ## Key Features
 
 - **Native Timeline Cards (No Thinking Dump)**: Persists intermediate steps via DSH Session Format v4 `appendPluginRecord` (`plugin:antigravity/tool-call`, `plugin:antigravity/plan`, `plugin:antigravity/subagent`, `plugin:antigravity/command`), syncs ACP `plan` updates to native `todo/write` (`TodoPanel`), renders native Web Client cards (collapsible tool cards with diffs & locations, plan progress bar, subagent & command cards), and keeps `reasoning-delta` strictly for `agent_thought_chunk`.

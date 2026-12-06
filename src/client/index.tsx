@@ -6,8 +6,9 @@ import type {
   AntigravityToolCallRecord,
 } from '../shared/types.ts'
 import { PreSessionPanel } from './pre-session-panel.tsx'
-import { SettingsSection } from './settings.tsx'
-import { ensureStylesInjected } from './styles.ts'
+import { SettingsSection, type ConfigForms, type Sessions } from './settings.tsx'
+import { installStyles } from './styles.ts'
+import { dictionaries, type Translate } from './ui-copy.ts'
 import {
   CommandCard,
   FailedReasoningCard,
@@ -19,25 +20,11 @@ import {
 export const name = PLUGIN_NAME
 export const inject = ['slots', 'locale'] as const
 
-const DICTIONARIES = {
-  en: {
-    title: 'Antigravity ACP',
-    toolCall: 'Antigravity Tool',
-    plan: 'Execution Plan',
-    subagent: 'Subagent',
-    command: 'Command',
-  },
-  zh: {
-    title: 'Antigravity ACP',
-    toolCall: 'Antigravity 工具调用',
-    plan: '执行计划',
-    subagent: '子代理',
-    command: '原生命令',
-  },
-}
-
 interface ClientContextLike {
-  locale?: { register(ns: string, dicts: Record<string, Record<string, string>>): () => void }
+  locale?: {
+    register(ns: string, dicts: Record<string, Record<string, string>>): () => void
+    bind(ns: string): Translate
+  }
   slots?: {
     register(options: Record<string, unknown>, Component: unknown): () => void
     inject?(key: string, fn: () => () => void): () => void
@@ -47,47 +34,45 @@ interface ClientContextLike {
       register(def: Record<string, unknown>): () => void
     }
   }
-  configForms?: {
-    get?(id: string): unknown
-  }
+  get?(service: 'configForms'): ConfigForms | undefined
+  get?(service: 'sessions'): Sessions | undefined
   inject?(services: string[], fn: (subCtx: ClientContextLike) => void): void
   effect?(fn: () => () => void): void
 }
 
-export function apply(ctx: ClientContextLike): void {
-  ensureStylesInjected()
-  ctx.locale?.register(LOCALE_NS, DICTIONARIES)
+// Use a new namespace so a hot reload from the old build can replace it even
+// though the old build did not release its dictionary.
+const uiLocale = `${LOCALE_NS}.ui`
 
-  const registerChatSlots = (target: ClientContextLike) => {
-    target.slots?.register(
-      { name: 'conversation.chat.node', key: 'antigravity/tool-call', locale: LOCALE_NS },
-      ToolCallCard,
-    )
-    target.slots?.register(
-      { name: 'conversation.chat.node', key: 'antigravity/plan', locale: LOCALE_NS },
-      PlanCard,
-    )
-    target.slots?.register(
-      { name: 'conversation.chat.node', key: 'antigravity/subagent', locale: LOCALE_NS },
-      SubagentCard,
-    )
-    target.slots?.register(
-      { name: 'conversation.chat.node', key: 'antigravity/command', locale: LOCALE_NS },
-      CommandCard,
-    )
-    target.slots?.register(
-      { name: 'conversation.chat.node', key: 'antigravity/failed-reasoning', locale: LOCALE_NS },
-      FailedReasoningCard,
-    )
-    target.slots?.register(
-      { name: 'conversation.hero.options', id: 'antigravity-pre-session', order: 50, locale: LOCALE_NS },
-      PreSessionPanel,
-    )
-    target.slots?.register(
-      { name: 'settings.section', id: 'antigravity', order: 60, locale: LOCALE_NS },
-      SettingsSection,
-    )
+export function apply(ctx: ClientContextLike): void {
+  const effect = (fn: () => () => void) => {
+    if (ctx.effect) ctx.effect(fn)
+    else fn()
   }
+  effect(installStyles)
+  if (ctx.locale) effect(() => ctx.locale!.register(uiLocale, dictionaries))
+
+  const registerSlot = (name: string, options: Record<string, unknown>, component: unknown) => {
+    if (!ctx.slots) return
+    const slots = ctx.slots
+    const register = () => slots.register({ name, locale: uiLocale, ...options }, component)
+    if (slots.inject) slots.inject(name, register)
+    else effect(register)
+  }
+
+  const registerChatSlots = () => {
+    registerSlot('conversation.chat.node',
+      { key: 'antigravity/tool-call' }, ToolCallCard)
+    registerSlot('conversation.chat.node', { key: 'antigravity/plan' }, PlanCard)
+    registerSlot('conversation.chat.node', { key: 'antigravity/subagent' }, SubagentCard)
+    registerSlot('conversation.chat.node', { key: 'antigravity/command' }, CommandCard)
+    registerSlot('conversation.chat.node', { key: 'antigravity/failed-reasoning' }, FailedReasoningCard)
+  }
+
+  registerSlot('settings.section', {
+    id: 'antigravity', order: 60, label: () => ctx.locale?.bind(uiLocale)('title') ?? dictionaries.en.title,
+    inject: () => ({ configForms: ctx.get?.('configForms'), sessions: ctx.get?.('sessions') }),
+  }, SettingsSection)
 
   const registerConversationEvents = (target: ClientContextLike) => {
     const events = target.uiConversation?.events
@@ -167,12 +152,11 @@ export function apply(ctx: ClientContextLike): void {
     })
   }
 
-  registerChatSlots(ctx)
-  if (ctx.uiConversation) {
-    registerConversationEvents(ctx)
-  } else {
-    ctx.inject?.(['uiConversation'], subCtx => registerConversationEvents(subCtx))
-  }
+  registerChatSlots()
+  // Access the optional service only inside its Cordis injection scope.
+  // Reading a missing direct accessor on the root throws before the settings slot can activate.
+  if (ctx.inject) ctx.inject(['uiConversation'], registerConversationEvents)
+  else registerConversationEvents(ctx)
 }
 
 export {

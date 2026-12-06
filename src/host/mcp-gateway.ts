@@ -139,7 +139,7 @@ export function classifyGatewayTool(
 
   const allowedSet = new Set(allowedPlugins.map(p => p.trim().toLowerCase()))
 
-  if (MEMORY_READ_ONLY_TOOLS.has(lower)) {
+  if (MEMORY_READ_ONLY_TOOLS.has(lower) && allowedSet.has('dsh-memory')) {
     return {
       eligible: true,
       source: 'dsh-memory',
@@ -149,7 +149,7 @@ export function classifyGatewayTool(
     }
   }
 
-  if (MEMORY_WRITE_TOOLS.has(lower)) {
+  if (MEMORY_WRITE_TOOLS.has(lower) && allowedSet.has('dsh-memory')) {
     return {
       eligible: true,
       source: 'dsh-memory',
@@ -160,7 +160,7 @@ export function classifyGatewayTool(
     }
   }
 
-  if (FINANCE_READ_ONLY_TOOLS.has(lower)) {
+  if (FINANCE_READ_ONLY_TOOLS.has(lower) && allowedSet.has('dsh-finance-tools')) {
     return {
       eligible: true,
       source: 'dsh-finance-tools',
@@ -170,7 +170,7 @@ export function classifyGatewayTool(
     }
   }
 
-  if (DOMAIN_WRITE_TOOLS.has(lower)) {
+  if (DOMAIN_WRITE_TOOLS.has(lower) && allowedSet.has('dsh-finance-tools')) {
     return {
       eligible: true,
       source: 'dsh-finance-tools',
@@ -239,8 +239,9 @@ export class McpGatewayRegistry {
   }): { tools: McpGatewayToolInfo[]; selection: McpGatewaySelection } {
     const definitions = params.toolsService?.definitions?.() ?? []
     const override = params.sessionId ? this.sessionSelections.get(params.sessionId) : undefined
-    const effectivePlugins = override?.enabledPlugins ?? params.allowedPlugins
-    const effectiveAllowWrite = override !== undefined ? override.allowWriteTools : params.allowWriteTools
+    const allowedPlugins = new Set(params.allowedPlugins)
+    const effectivePlugins = override?.enabledPlugins.filter(plugin => allowedPlugins.has(plugin)) ?? params.allowedPlugins
+    const effectiveAllowWrite = params.allowWriteTools && (override?.allowWriteTools ?? true)
     const explicitEnabled = override ? new Set(override.enabledTools) : undefined
 
     const tools: McpGatewayToolInfo[] = []

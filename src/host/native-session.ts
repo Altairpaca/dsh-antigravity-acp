@@ -19,7 +19,7 @@ import {
 import type { AntigravityConfig } from './config.ts'
 import { AntigravityError } from './errors.ts'
 import { emitPluginRecord, EventMapper, finishReasonFromStop, type SessionLogTarget } from './event-mapper.ts'
-import { optionValues, type AcpConfigOption, type AcpPromptBlock } from './model-utils.ts'
+import { currentModelId, findSelectOption, isAcpId, optionValues, type AcpConfigOption, type AcpPromptBlock } from './model-utils.ts'
 
 const CANCELLED_PERMISSION = { outcome: { outcome: 'cancelled' } }
 const SOFT_CANCEL_WAIT_MS = 1_500
@@ -64,11 +64,19 @@ export interface NativeSessionStartOptions {
   readonly bridges?: readonly SessionBridgeLike[]
   readonly sessionOptions?: AcpNewSessionOptions
   readonly env?: Record<string, string>
+  readonly signal?: AbortSignal
+  /** Discovery observes ACP defaults without mutating the probe session. */
+  readonly discoveryOnly?: boolean
   readonly onDisconnect?: (session: NativeAcpSession) => void
   readonly onUsageUpdate?: (usage: AcpUsageSnapshot) => void
   readonly onSessionInfoUpdate?: (info: { title?: string }) => void
   readonly onAvailableCommandsUpdate?: (commands: readonly AcpAvailableCommand[]) => void
   readonly onModeUpdate?: (mode: AcpMode) => void
+}
+
+interface ConfirmedSelection {
+  readonly model: string
+  readonly effort?: string
 }
 
 interface PromptTurnState {
@@ -82,6 +90,7 @@ interface PromptTurnState {
   failure: unknown
   commandName: string | undefined
   readonly signal: AbortSignal | undefined
+  readonly selection: ConfirmedSelection | undefined
 }
 
 function detectSlashCommand(input: string | readonly AcpPromptBlock[]): { name: string; args: string } | undefined {
@@ -133,6 +142,8 @@ export class NativeAcpSession {
   process: AcpProcess | undefined
   disconnected: Error | undefined
   mode: AcpMode
+  /** The fallback `mode` is not evidence that ACP applied it. */
+  confirmedMode: AcpMode | undefined
   title: string | undefined
   availableCommands: AcpAvailableCommand[] = []
   usageSnapshot: AcpUsageSnapshot
@@ -153,7 +164,7 @@ export class NativeAcpSession {
     process: AcpProcess
     sessionId: string
     configOptions: AcpConfigOption[]
-    mode: AcpMode
+    mode?: AcpMode
     tier?: string
     contextWindow: number
   }) {
@@ -169,7 +180,8 @@ export class NativeAcpSession {
     this.promptCapabilities = params.process.promptCapabilities
     this.sessionCapabilities = params.process.sessionCapabilities
     this.process = params.process
-    this.mode = params.mode
+    this.mode = params.mode ?? params.options.config.defaultMode
+    this.confirmedMode = params.mode
     this.tier = params.tier
     this.contextWindow = params.contextWindow
     this.usageSnapshot = { used: 0, size: params.contextWindow, ...(params.tier ? { tier: params.tier } : {}) }
@@ -180,7 +192,17 @@ export class NativeAcpSession {
   }
 
   get isPromptActive(): boolean {
-    return this.activeTurn !== undefined && this.activeTurn.inFlightCount > 0
+    const turn = this.activeTurn
+    if (!turn || turn.inFlightCount === 0) return false
+    if (turn.selection) {
+      try {
+        this.assertSelection(turn.selection.model, turn.selection.effort)
+      } catch {
+        // Keep a new request in the host inbox rather than consuming it as a steer.
+        return false
+      }
+    }
+    return true
   }
 
   static async start(options: NativeSessionStartOptions): Promise<NativeAcpSession> {
@@ -195,6 +217,7 @@ export class NativeAcpSession {
         config: options.config,
         cwd: options.cwd,
         env: options.env,
+        signal: options.signal,
         onUpdate: params => {
           if (session) {
             session.handleUpdate(params)
@@ -223,37 +246,40 @@ export class NativeAcpSession {
 
       const mcpServers = bridges.map(b => b.mcpServer)
       const response = options.sessionId
-        ? await proc.resumeSession(options.sessionId, options.cwd, mcpServers, options.sessionOptions)
-        : await proc.newSession(options.cwd, mcpServers, options.sessionOptions)
+        ? await proc.resumeSession(options.sessionId, options.cwd, mcpServers, options.sessionOptions, options.signal)
+        : await proc.newSession(options.cwd, mcpServers, options.sessionOptions, options.signal)
+      options.signal?.throwIfAborted()
+      const sessionId = options.sessionId ?? response?.sessionId
+      if (!response || typeof sessionId !== 'string' || !sessionId.trim()
+        || (response.sessionId !== undefined && response.sessionId !== sessionId)) {
+        throw new AntigravityError('ACP_SESSION_UNAVAILABLE', 'Antigravity did not confirm the requested ACP Session.')
+      }
 
       const metaInfo = extractTierAndWindow(response._meta)
       const rawMode = response.modes?.currentModeId
-      const mode: AcpMode =
-        rawMode === 'accept-edits' || rawMode === 'plan' || rawMode === 'default'
-          ? rawMode
-          : options.config.defaultMode
+      const mode = rawMode === 'accept-edits' || rawMode === 'plan' || rawMode === 'default' ? rawMode : undefined
 
       session = new NativeAcpSession({
         options,
         process: proc,
-        sessionId: response.sessionId,
+        sessionId,
         configOptions: response.configOptions ?? [],
         mode,
         tier: metaInfo.tier,
         contextWindow: metaInfo.contextWindow ?? options.config.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
       })
 
-      // Apply defaultMode if caller requested a non-default mode at startup
-      if (options.config.defaultMode !== 'default' && options.config.defaultMode !== mode) {
-        await session.setMode(options.config.defaultMode).catch(() => {})
-      }
-
-      // Replay buffered non-prompt updates received during session/new or session/resume
+      // Replay older updates before applying any requested startup mode.
       for (const buffered of earlyUpdates) {
         session.handleUpdate(buffered)
       }
       earlyUpdates.length = 0
 
+      if (!options.discoveryOnly && options.config.defaultMode !== 'default'
+        && options.config.defaultMode !== session.confirmedMode) {
+        await session.setMode(options.config.defaultMode).catch(() => {})
+      }
+      options.signal?.throwIfAborted()
       return session
     } catch (error) {
       await Promise.allSettled([proc?.dispose(), ...bridges.map(b => b.close())])
@@ -300,6 +326,7 @@ export class NativeAcpSession {
       const modeId = String(update.currentModeId ?? '')
       if (modeId === 'default' || modeId === 'accept-edits' || modeId === 'plan') {
         this.mode = modeId
+        this.confirmedMode = modeId
         this.onModeUpdate?.(modeId)
       }
     } else if (kind === 'session_info_update') {
@@ -429,38 +456,64 @@ export class NativeAcpSession {
     }
   }
 
-  async applySelection(model?: string, effort?: string): Promise<void> {
-    if (!this.process) {
+  private assertConnected(): AcpProcess {
+    if (!this.process || this.disconnected) {
       throw new AntigravityError('ACP_DISCONNECTED', 'Antigravity process is unavailable.')
     }
-    if (model) {
-      const option = this.configOptions.find(candidate => candidate.id === 'model')
-      if (!option || !optionValues(option).includes(model)) {
-        throw new AntigravityError('ACP_MODEL_UNAVAILABLE', `Antigravity model is unavailable: ${model}`)
-      }
-      if (option.currentValue !== model) {
-        const result = await this.process.setConfigOption(this.sessionId, option.id, model)
-        this.configOptions = result.configOptions ?? this.configOptions
-      }
+    return this.process
+  }
+
+  assertSelection(model?: string, effort?: string): void {
+    this.assertConnected()
+    if (model !== undefined && currentModelId(findSelectOption(this.configOptions, 'model')) !== model) {
+      throw new AntigravityError('ACP_MODEL_UNAVAILABLE', 'Antigravity did not confirm the selected model. Refresh the catalog and retry.')
     }
-    if (effort) {
-      const option = this.configOptions.find(candidate => candidate.category === 'thought_level')
-      if (!option || !optionValues(option).includes(effort)) {
-        throw new AntigravityError('ACP_EFFORT_UNAVAILABLE', `Antigravity thinking level is unavailable: ${effort}`)
-      }
-      if (option.currentValue !== effort) {
-        const result = await this.process.setConfigOption(this.sessionId, option.id, effort)
-        this.configOptions = result.configOptions ?? this.configOptions
+    if (effort !== undefined) {
+      const option = findSelectOption(this.configOptions, 'thought_level')
+      if (option?.currentValue !== effort || !optionValues(option).includes(effort)) {
+        throw new AntigravityError('ACP_EFFORT_UNAVAILABLE', 'Antigravity did not confirm the selected thinking level. Refresh the catalog and retry.')
       }
     }
   }
 
-  async setMode(mode: AcpMode): Promise<void> {
-    if (!this.process) {
-      throw new AntigravityError('ACP_DISCONNECTED', 'Antigravity process is unavailable.')
+  async applySelection(model?: string, effort?: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
+    const proc = this.assertConnected()
+    if (this.activeTurn) {
+      throw new AntigravityError('ACP_CONCURRENT_PROMPT_REJECTED', 'An Antigravity prompt is already running on this session.')
     }
-    await this.process.setMode(this.sessionId, mode)
+    if (model !== undefined) {
+      const option = findSelectOption(this.configOptions, 'model')
+      if (!option || !isAcpId(model) || (currentModelId(option) !== model && !optionValues(option).includes(model))) {
+        throw new AntigravityError('ACP_MODEL_UNAVAILABLE', 'The selected model is not available to this Antigravity Session. Refresh the catalog and retry.')
+      }
+      if (currentModelId(option) !== model) {
+        const result = await proc.setConfigOption(this.sessionId, option.id, model, signal)
+        if (Array.isArray(result?.configOptions)) this.configOptions = result.configOptions
+      }
+      this.assertSelection(model)
+    }
+    if (effort !== undefined) {
+      // Re-read the selected model's option state; switching models may replace or remove it.
+      const option = findSelectOption(this.configOptions, 'thought_level')
+      if (!model || !option || !isAcpId(effort) || !optionValues(option).includes(effort)) {
+        throw new AntigravityError('ACP_EFFORT_UNAVAILABLE', 'The selected thinking level is not available for this model. Refresh the catalog and retry.')
+      }
+      if (option.currentValue !== effort) {
+        const result = await proc.setConfigOption(this.sessionId, option.id, effort, signal)
+        if (Array.isArray(result?.configOptions)) this.configOptions = result.configOptions
+      }
+    }
+    signal?.throwIfAborted()
+    this.assertSelection(model, effort)
+  }
+
+  async setMode(mode: AcpMode): Promise<void> {
+    const proc = this.assertConnected()
+    await proc.setMode(this.sessionId, mode)
+    this.assertConnected()
     this.mode = mode
+    this.confirmedMode = mode
     this.onModeUpdate?.(mode)
   }
 
@@ -473,6 +526,17 @@ export class NativeAcpSession {
     const turn = this.activeTurn
     if (!turn || !this.process || this.disconnected || turn.signal?.aborted) {
       return false
+    }
+    if (turn.selection) {
+      try {
+        this.assertSelection(turn.selection.model, turn.selection.effort)
+      } catch (error) {
+        // If selection drift happened after the host admitted the steer but before dispatch,
+        // report failure on the active turn; never send the steer under the new route.
+        turn.failure ??= error
+        this.wakeActiveTurn()
+        return false
+      }
     }
     // Seal any in-progress text/reasoning block so Prompt B starts cleanly without swallowing text
     const sealed = turn.mapper.sealActiveBlock()
@@ -522,7 +586,11 @@ export class NativeAcpSession {
     )
   }
 
-  async *prompt(input: string | readonly AcpPromptBlock[], signal?: AbortSignal): AsyncGenerator<StreamChunk> {
+  async *prompt(
+    input: string | readonly AcpPromptBlock[],
+    signal?: AbortSignal,
+    selection?: ConfirmedSelection,
+  ): AsyncGenerator<StreamChunk> {
     if (!this.process || this.disconnected) {
       throw new AntigravityError('ACP_DISCONNECTED', 'Antigravity process is unavailable.')
     }
@@ -535,6 +603,8 @@ export class NativeAcpSession {
     if (signal?.aborted) {
       throw new AntigravityError('ACP_CANCELLED', 'Antigravity generation was cancelled.')
     }
+
+    if (selection) this.assertSelection(selection.model, selection.effort)
 
     this.turnCounter += 1
     const turnNumber = this.turnCounter
@@ -561,6 +631,7 @@ export class NativeAcpSession {
       failure: undefined,
       commandName: slashCmd?.name,
       signal,
+      selection,
     }
 
     this.activeTurn = turn

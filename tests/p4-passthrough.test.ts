@@ -321,7 +321,7 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
     }
   })
 
-  it('loads built lib/client.js via window.__ModuleLoader__ and registers timeline reducers, chat slots, pre-session panel, and settings', () => {
+  it('loads the client bundle and registers timeline reducers, chat slots, and the native settings section', () => {
     const clientBundlePath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
     const code = readFileSync(clientBundlePath, 'utf8')
     const nodeRequire = createRequire(import.meta.url)
@@ -363,17 +363,17 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
           return () => {}
         },
       },
-      uiConversation: {
-        events: {
-          register: (def: Record<string, unknown>) => {
-            registeredEvents.push(def)
-            return () => {}
-          },
-        },
+      get uiConversation() { throw new Error('cannot get property "uiConversation" without inject') },
+      inject: (deps: string[], perform: (context: unknown) => void) => {
+        assert.deepEqual(Array.from(deps), ['uiConversation'])
+        perform({ uiConversation: { events: { register: (def: Record<string, unknown>) => {
+          registeredEvents.push(def)
+          return () => {}
+        } } } })
       },
     })
 
-    assert.deepEqual(registeredLocales, ['antigravity'])
+    assert.deepEqual(registeredLocales, ['antigravity.ui'])
     assert.deepEqual(
       registeredEvents.map(e => e.kind),
       ['antigravity/tool-call', 'antigravity/plan', 'antigravity/subagent', 'antigravity/command'],
@@ -389,7 +389,7 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
       'antigravity/command',
       'antigravity/failed-reasoning',
     ])
-    assert.ok(registeredSlots.some(s => s.name === 'conversation.hero.options' && s.id === 'antigravity-pre-session'))
+    assert.ok(!registeredSlots.some(s => s.name === 'conversation.hero.options'), 'session editor is owned by settings, not duplicated in the composer')
     assert.ok(registeredSlots.some(s => s.name === 'settings.section' && s.id === 'antigravity'))
 
     // Verify tool-call event reducer matches plugin:antigravity/tool-call and merges updates
@@ -433,9 +433,14 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
         cleanups.push(fn())
         return () => {}
       },
+      inject(keys: string[], callback: (scoped: typeof fullCtx) => void) {
+        assert.deepEqual(keys, ['webServer', 'connection'])
+        callback(fullCtx)
+      },
     }
     fullCtx.get = (service: string) => {
       if (service === 'webServer') return fullCtx.webServer
+      if (service === 'connection') return { admit: () => ({ rejection: 401 }) }
       return ctx.get(service)
     }
 

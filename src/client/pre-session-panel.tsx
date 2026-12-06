@@ -1,184 +1,184 @@
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import { ACP_MODES, type AcpMode } from '../shared/constants.ts'
-import type { McpGatewaySelection, McpGatewayToolInfo, PromptAppendPreview } from '../shared/types.ts'
+import type { McpGatewaySelection } from '../shared/types.ts'
+import { decodeMode, decodePreview, decodeToolCatalog, isMode, isSelection, post, record, useResource, type ModeState } from './requests.ts'
+import { modeLabels, type TextKey, type Translate } from './ui-copy.ts'
 
-export interface PreSessionPanelProps {
-  readonly sessionId?: string
-  readonly t?: (key: string) => string
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'failed'
+
+export function LoadState({ failed, retry, t }: { failed?: boolean; retry: () => void; t: Translate }) {
+  return failed ? <div className="agy-settings-row">
+    <span role="alert">{t('loadFailed')}</span>
+    <button type="button" onClick={retry}>{t('retry')}</button>
+  </div> : <p role="status">{t('loading')}</p>
 }
 
-/**
- * Pre-session Antigravity configuration panel mounted on `conversation.hero.options`:
- * 1. MCP Gateway tool selection (defaults to `@restregular/dsh-memory` read-only tools;
- *    write operations default OFF and display an explicit DSH approval requirement badge).
- * 2. Live preview of `_meta.antigravity.systemPrompt.append` (showing included vs excluded sections).
- * 3. Initial ACP mode selector (`default` | `accept-edits` | `plan`).
- */
-export function PreSessionPanel({ sessionId }: PreSessionPanelProps) {
-  const [tools, setTools] = useState<McpGatewayToolInfo[]>([])
-  const [selection, setSelection] = useState<McpGatewaySelection>({
-    enabledTools: [],
-    allowWriteTools: false,
-    enabledPlugins: ['dsh-memory'],
-  })
-  const [preview, setPreview] = useState<PromptAppendPreview | null>(null)
-  const [showPreview, setShowPreview] = useState(false)
-  const [mode, setMode] = useState<AcpMode>('default')
-  const [status, setStatus] = useState<string>('')
+export function SaveFeedback({ status, success, dirty, t }: { status: SaveStatus; success: TextKey; dirty: boolean; t: Translate }) {
+  if (status === 'failed') return <span role="alert">{t('saveFailed')}</span>
+  return <span role="status">{status === 'saved' ? t(success) : status === 'saving' ? t('saving') : dirty ? t('unsaved') : ''}</span>
+}
 
-  const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+export function ModeOptions({ t }: { t: Translate }) {
+  return <>{ACP_MODES.map(value => <option key={value} value={value}>{t(modeLabels[value])}</option>)}</>
+}
 
-  useEffect(() => {
-    let active = true
-    void Promise.all([
-      fetch(`/plugins/antigravity/mcp-tools${qs}`).then(r => (r.ok ? r.json() : null)),
-      fetch(`/plugins/antigravity/prompt-preview${qs}`).then(r => (r.ok ? r.json() : null)),
-    ])
-      .then(([toolData, previewData]) => {
-        if (!active) return
-        if (toolData?.tools) {
-          setTools(toolData.tools)
-          setSelection(toolData.selection)
-        }
-        if (previewData) {
-          setPreview(previewData)
-        }
-      })
-      .catch(() => {})
-    return () => {
-      active = false
-    }
-  }, [qs])
-
-  const persistSelection = async (next: McpGatewaySelection) => {
-    setSelection(next)
-    if (!sessionId) return
+function SessionMode({ state, blank, t, commit }: { state: ModeState; blank: boolean; t: Translate; commit: (next: ModeState) => void }) {
+  const [draft, setDraft] = useState<AcpMode>()
+  const [status, setStatus] = useState<SaveStatus>('idle')
+  const editable = blank && state.state === 'draft' && state.canSetMode
+  const dirty = draft !== undefined && draft !== state.requestedMode
+  const save = async () => {
+    if (!editable || !draft || !dirty || status === 'saving') return
+    setStatus('saving')
     try {
-      await fetch('/plugins/antigravity/mcp-selection', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId, ...next }),
-      })
-      const refreshed = await fetch(`/plugins/antigravity/prompt-preview${qs}`).then(r => (r.ok ? r.json() : null))
-      if (refreshed) setPreview(refreshed)
-      setStatus('Saved')
+      const result = decodeMode(await post('mode', { sessionId: state.sessionId, mode: draft }))
+      if (result.ok !== true || result.sessionId !== state.sessionId || result.state !== 'draft' || result.requestedMode !== draft) {
+        throw new Error('Missing startup mode receipt')
+      }
+      commit(result)
+      setDraft(undefined)
+      setStatus('saved')
     } catch {
-      setStatus('Save failed')
+      setStatus('failed')
+    }
+  }
+  return <div className="agy-settings-box">
+    <dl className="agy-settings-facts">
+      <div><dt>{t('modeRequested')}</dt><dd>{state.requestedMode ? t(modeLabels[state.requestedMode]) : t('noModeOverride')}</dd></div>
+      <div><dt>{t('modeApplied')}</dt><dd>{state.appliedMode ? t(modeLabels[state.appliedMode]) : t('modeNotConfirmed')}</dd></div>
+    </dl>
+    {editable && <div className="agy-settings-row">
+      <label className="agy-settings-row">
+        <span>{t('mode')}</span>
+        <select value={draft ?? state.requestedMode ?? ''} disabled={status === 'saving'} onChange={event => {
+          if (isMode(event.target.value)) setDraft(event.target.value)
+          setStatus('idle')
+        }}>
+          <option value="" disabled>{t('noModeOverride')}</option>
+          <ModeOptions t={t} />
+        </select>
+      </label>
+      <button type="button" disabled={!dirty || status === 'saving'} onClick={() => void save()}>{t('applyMode')}</button>
+      <SaveFeedback status={status} success="modeSaved" dirty={dirty} t={t} />
+    </div>}
+  </div>
+}
+
+function GatewayTools({ sessionId, draftVerified, t, saved }: { sessionId: string; draftVerified: boolean; t: Translate; saved: () => void }) {
+  const { data: catalog, failed, retry } = useResource(`mcp-tools?sessionId=${encodeURIComponent(sessionId)}`, decodeToolCatalog)
+  const [draft, setDraft] = useState<McpGatewaySelection>()
+  const [committed, setCommitted] = useState<McpGatewaySelection>()
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState<SaveStatus>('idle')
+  if (!catalog || catalog.sessionId !== sessionId) return <LoadState failed={failed || !!catalog} retry={retry} t={t} />
+
+  const selection = draft ?? committed ?? catalog.selection
+  const editable = draftVerified && catalog.canEdit
+  const writeNames = new Set(catalog.tools.filter(tool => tool.access === 'write').map(tool => tool.name))
+  const selected = new Set(selection.enabledTools)
+  const search = query.trim().toLowerCase()
+  const visibleTools = catalog.tools
+    .filter(tool => (tool.access === 'read' || (catalog.canWrite && selection.allowWriteTools))
+      && `${tool.name} ${tool.source}`.toLowerCase().includes(search))
+    .sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name))
+  const changeSelection = (next: McpGatewaySelection) => {
+    setDraft(next)
+    setStatus('idle')
+  }
+  const save = async () => {
+    if (!editable || !draft || status === 'saving') return
+    setStatus('saving')
+    const allowWriteTools = catalog.canWrite && draft.allowWriteTools
+    const enabledTools = draft.enabledTools.filter(name => allowWriteTools || !writeNames.has(name))
+    try {
+      const result = await post('mcp-selection', { sessionId, enabledTools, allowWriteTools })
+      const selection = record(result) && result.ok === true ? result.selection : undefined
+      if (!isSelection(selection)
+        || selection.allowWriteTools !== allowWriteTools || selection.enabledTools.length !== enabledTools.length
+        || enabledTools.some(tool => !selection.enabledTools.includes(tool))) throw new Error('Missing selection receipt')
+      setCommitted(selection)
+      setDraft(undefined)
+      setStatus('saved')
+      saved()
+    } catch {
+      setStatus('failed')
     }
   }
 
-  const toggleTool = (tool: McpGatewayToolInfo) => {
-    const enabled = new Set(selection.enabledTools)
-    if (enabled.has(tool.name)) enabled.delete(tool.name)
-    else enabled.add(tool.name)
-    void persistSelection({ ...selection, enabledTools: [...enabled] })
-  }
-
-  const toggleWriteOps = (allow: boolean) => {
-    const filteredTools = allow
-      ? selection.enabledTools
-      : selection.enabledTools.filter(name => tools.find(t => t.name === name)?.access !== 'write')
-    void persistSelection({
-      ...selection,
-      allowWriteTools: allow,
-      enabledTools: filteredTools,
-    })
-  }
-
-  const changeMode = async (nextMode: AcpMode) => {
-    setMode(nextMode)
-    if (!sessionId) return
-    await fetch('/plugins/antigravity/mode', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId, mode: nextMode }),
-    }).catch(() => {})
-  }
-
-  return (
-    <div className="agy-panel" data-agy-panel="pre-session">
-      <div className="agy-panel-row">
-        <strong>Antigravity Pre-Session Passthrough</strong>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-          <span>Mode:</span>
-          <select value={mode} onChange={e => void changeMode(e.target.value as AcpMode)}>
-            {ACP_MODES.map(m => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      {tools.length > 0 && (
-        <div>
-          <div className="agy-panel-row" style={{ marginBottom: 6 }}>
-            <span className="agy-card-meta">MCP Gateway Tools (read-only by default)</span>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-              <input
-                type="checkbox"
-                checked={selection.allowWriteTools}
-                onChange={e => toggleWriteOps(e.target.checked)}
-              />
-              <span>Allow write tools (DSH approval required)</span>
-            </label>
-          </div>
-          <div className="agy-checkbox-list">
-            {tools
-              .filter(t => t.access === 'read' || selection.allowWriteTools)
-              .map(tool => (
-                <label key={tool.name} className="agy-checkbox-item">
-                  <input
-                    type="checkbox"
-                    checked={selection.enabledTools.includes(tool.name)}
-                    onChange={() => toggleTool(tool)}
-                  />
-                  <span>
-                    <strong>{tool.name}</strong>{' '}
-                    <span className="agy-badge agy-badge-pending">{tool.source}</span>{' '}
-                    {tool.access === 'write' && (
-                      <span className="agy-badge agy-badge-failed">write · approval</span>
-                    )}
-                    {tool.description ? ` — ${tool.description}` : ''}
-                  </span>
-                </label>
-              ))}
-          </div>
-        </div>
-      )}
-
-      {preview && (
-        <div>
-          <button
-            type="button"
-            className="agy-card-header"
-            style={{ padding: '4px 0' }}
-            onClick={() => setShowPreview(v => !v)}
-          >
-            <span className="agy-card-title">
-              System Prompt Append Preview ({preview.totalChars} chars
-              {preview.presetId ? ` · preset: ${preview.presetId}` : ''})
-            </span>
-            <span className="agy-card-meta">{showPreview ? '▾' : '▸'}</span>
-          </button>
-          {showPreview && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {preview.sections.map(sec => (
-                <div key={sec.name} style={{ fontSize: 11 }}>
-                  <span className={sec.included ? 'agy-badge agy-badge-completed' : 'agy-badge agy-badge-pending'}>
-                    {sec.included ? 'included' : 'filtered'}
-                  </span>{' '}
-                  <strong>{sec.name}</strong> ({sec.reason})
-                </div>
-              ))}
-              <pre className="agy-pre">{preview.appendText || '(No appendable sections)'}</pre>
-            </div>
-          )}
-        </div>
-      )}
-
-      {status && <div className="agy-card-meta">{status}</div>}
+  return <fieldset disabled={status === 'saving'} className="agy-settings-box agy-settings-tools" aria-label={t('tools')}>
+    <p className="agy-muted">{editable ? t('toolsHint') : t('sessionReadOnly')}</p>
+    {editable && catalog.canWrite && writeNames.size > 0 && <label className="agy-settings-check">
+      <input type="checkbox" checked={selection.allowWriteTools} onChange={event => {
+        const allowWriteTools = event.target.checked
+        changeSelection({ ...selection, allowWriteTools,
+          enabledTools: allowWriteTools ? selection.enabledTools : selection.enabledTools.filter(name => !writeNames.has(name)),
+        })
+      }} /> {t('allowWrite')}
+    </label>}
+    {catalog.tools.length > 0 ? <>
+      <input type="search" value={query} aria-label={t('searchTools')} placeholder={t('searchTools')} onChange={event => setQuery(event.target.value)} />
+      <ul className="agy-settings-tool-list">
+        {visibleTools.map(tool => <li key={tool.name}>
+          <label className="agy-settings-check" title={tool.description || undefined}>
+            <input type="checkbox" disabled={!editable} checked={selected.has(tool.name)} onChange={event => {
+              const enabledTools = new Set(selection.enabledTools)
+              if (event.target.checked) enabledTools.add(tool.name)
+              else enabledTools.delete(tool.name)
+              changeSelection({ ...selection, enabledTools: [...enabledTools] })
+            }} />
+            <span><strong>{tool.name}</strong><small>{tool.source}{tool.requiresApproval && ` · ${t('writeApproval')}`}</small></span>
+          </label>
+        </li>)}
+      </ul>
+      {visibleTools.length === 0 && <p>{t(search ? 'noMatchingTools' : 'noTools')}</p>}
+    </> : <p>{t('noTools')}</p>}
+    <div className="agy-settings-row">
+      <span>{t('selectedTools', { count: (committed ?? catalog.selection).enabledTools.length })}</span>
+      {editable && <button type="button" disabled={!draft} onClick={() => void save()}>{t('saveTools')}</button>}
+      <SaveFeedback status={status} success="toolsSaved" dirty={!!draft} t={t} />
     </div>
-  )
+  </fieldset>
+}
+
+function PromptPreview({ sessionId, t }: { sessionId: string; t: Translate }) {
+  const { data: preview, failed, retry } = useResource(`prompt-preview?sessionId=${encodeURIComponent(sessionId)}`, decodePreview)
+  if (!preview) return <LoadState failed={failed} retry={retry} t={t} />
+  return <div className="agy-settings-box">
+    <p className="agy-muted">{t('previewHint')}{preview.presetId && ` · ${preview.presetId}`}</p>
+    <pre className="agy-pre" tabIndex={0} aria-label={t('promptPreview')}>{preview.appendText || t('emptyPreview')}</pre>
+    {preview.sections.length > 0 && <ul>
+      {preview.sections.map((section, index) => <li key={`${section.name}-${index}`}>
+        {t(section.included ? 'included' : 'filtered')} · {section.name}
+      </li>)}
+    </ul>}
+  </div>
+}
+
+/** Only mounted for the selected AGY session, with the session ID as React key. */
+export function PreSessionPanel({ sessionId, blank, t }: { sessionId: string; blank: boolean; t: Translate }) {
+  const { data, failed, retry } = useResource(`mode?sessionId=${encodeURIComponent(sessionId)}`, decodeMode)
+  const [receipt, setReceipt] = useState<ModeState>()
+  const [showTools, setShowTools] = useState(false)
+  const [showPreview, setShowPreview] = useState(false)
+  const [previewRevision, setPreviewRevision] = useState(0)
+  if (!data || data.sessionId !== sessionId) return <LoadState failed={failed || !!data} retry={retry} t={t} />
+  if (data.state === 'unavailable') return <div className="agy-settings-row">
+    <p>{t('sessionUnavailable')}</p><button type="button" onClick={retry}>{t('retry')}</button>
+  </div>
+
+  // A startup receipt must never mask a running-state readback.
+  const draftVerified = blank && data.state === 'draft'
+  const mode = draftVerified ? receipt ?? data : data
+  return <div className="agy-settings-stack" data-agy-panel="current-session">
+    <p className="agy-muted">{t(draftVerified ? (mode.canSetMode ? 'draftScope' : 'sessionReadOnly') : 'runningScope')}</p>
+    <SessionMode state={mode} blank={blank} t={t} commit={setReceipt} />
+    <details onToggle={event => setShowTools(event.currentTarget.open)}>
+      <summary>{t('tools')}</summary>
+      {showTools && <GatewayTools sessionId={sessionId} draftVerified={draftVerified} t={t} saved={() => setPreviewRevision(n => n + 1)} />}
+    </details>
+    <details onToggle={event => setShowPreview(event.currentTarget.open)}>
+      <summary>{t('promptPreview')}</summary>
+      {showPreview && <PromptPreview key={previewRevision} sessionId={sessionId} t={t} />}
+    </details>
+  </div>
 }
