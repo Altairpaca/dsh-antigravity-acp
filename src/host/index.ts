@@ -120,14 +120,30 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
 
     let disposeSubagents: (() => void) | undefined
     let disposeSubagentTool: (() => void) | undefined
-    const subagentsService = (ctx as unknown as { get?(s: string): unknown }).get?.('subagents') as
-      | SubagentRegistryLike
-      | undefined
-    if (subagentsService && config.subagentProviderEnabled) {
+    let subagentSignature = ''
+    const configureSubagents = () => {
+      const snap = snapshotConfig(config)
+      const signature = JSON.stringify({
+        enabled: snap.subagentProviderEnabled,
+        mode: snap.subagentDefaultMode,
+        models: snap.subagentModels,
+      })
+      if (signature === subagentSignature) return
+      subagentSignature = signature
+      disposeSubagentTool?.()
+      disposeSubagentTool = undefined
+      disposeSubagents?.()
+      disposeSubagents = undefined
+      if (!snap.subagentProviderEnabled) return
+      const subagentsService = (ctx as unknown as { get?(s: string): unknown }).get?.('subagents') as
+        | SubagentRegistryLike
+        | undefined
+      if (!subagentsService) return
       disposeSubagents = registerAntigravitySubagentProviders({
         subagents: subagentsService,
-        config: snapshotConfig(config),
+        config: snap,
         runtime: (ctx as unknown as AdapterContextLike).subprocess,
+        defaultModel: snap.subagentModels[0] ?? adapter.catalogStatus().defaultModel?.id,
         getParentSession: id => (ctx as unknown as AdapterContextLike).agents.get(id)?.session,
       })
       const toolsService = (ctx as unknown as { get?(s: string): unknown }).get?.('tools') as
@@ -138,12 +154,11 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
           tools: toolsService,
           subagents: subagentsService as unknown as SubagentStarterLike,
           config,
-          oneShotProvider: snapshotConfig(config).subagentDefaultMode === 'one-shot'
-            ? PROVIDER_ID
-            : `${PROVIDER_ID}-oneshot`,
+          oneShotProvider: snap.subagentDefaultMode === 'one-shot' ? PROVIDER_ID : `${PROVIDER_ID}-oneshot`,
         })
       }
     }
+    configureSubagents()
 
     ctx.inject(['webServer', 'connection'], routeCtx => {
       routeCtx.effect(() => registerPluginHttpRoutes({
@@ -153,6 +168,7 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     })
 
     ;(ctx as unknown as { on(e: string, cb: () => void): void }).on('loader/volatile-update', () => {
+      configureSubagents()
       const { replaceModels } = adapter.syncConfig()
       if (replaceModels) {
         registration.replace([PROVIDER_ID])
