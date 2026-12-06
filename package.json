@@ -1,21 +1,34 @@
 {
-  "name": "dsh-antigravity-native",
-  "version": "0.2.3",
-  "description": "Native DSH model, workspace, session and chat integration for existing Antigravity ACP logins.",
+  "name": "@altairpaca/dsh-antigravity",
+  "version": "0.2.0",
+  "description": "Independent Antigravity ACP integration for DeepSeek Harness (DSH).",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Altairpaca/dsh-antigravity-acp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Altairpaca/dsh-antigravity-acp/issues"
+  },
   "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
   "exports": {
-    ".": "./src/host/index.js",
-    "./client": "./src/client/index.js",
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": "./lib/client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
+    "lib",
     "src",
-    "cordis.patch.yml",
     "locale",
-    "docs",
+    "cordis.patch.yml",
     "icon.svg",
-    "screenshots.json",
     "README.md",
     "README.zh.md",
     "LICENSE"
@@ -35,49 +48,104 @@
       ]
     }
   },
+  "icon": "./icon.svg",
   "scripts": {
-    "test": "node --test tests/*.test.js",
-    "check": "node scripts/check.mjs && npm test"
+    "build": "rm -rf lib && tsc --emitDeclarationOnly && tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "check": "npm run typecheck && npm run build && npm test",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.9.1",
+    "@deepseek-ai/dsh-brand": "0.2.2-rc.5",
     "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/schemastery": "~3.19.0",
     "zod": "^4.1.13"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.1.0",
     "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
     "@deepseek-ai/dsh-agent-default-model": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-agent-preset-registry": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-commands": "0.2.2-rc.5",
     "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subagent": "0.2.2-rc.5",
     "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-timeout": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/dsh-user-approval": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-user-questions": "0.2.2-rc.5",
     "@deepseek-ai/dsh-working-directory": "0.2.2-rc.5"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-agent-preset-registry": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-commands": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-host-webserver": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-subagent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-system-prompt": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-timeout": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-user-questions": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-agent-default-model": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-agent-preset-registry": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-commands": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subagent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subprocess-local": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-timeout": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-user-approval": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-user-questions": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-working-directory": "0.2.2-rc.5",
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.0.0",
+    "jsdom": "^26",
+    "react": "^19.0.0",
+    "react-dom": "^19",
+    "tsdown": "^0.21.0",
+    "typescript": "^5.8.0"
   },
   "engines": {
     "node": ">=22.19"
   },
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/vaspike/dsh-antigravity-native.git"
-  },
-  "homepage": "https://github.com/vaspike/dsh-antigravity-native#readme",
-  "bugs": {
-    "url": "https://github.com/vaspike/dsh-antigravity-native/issues"
-  },
   "keywords": [
     "dsh",
     "deepseek-harness",
     "antigravity",
     "acp",
-    "gemini"
+    "subagent",
+    "mcp"
   ],
   "publishConfig": {
     "access": "public"
-  },
-  "devDependencies": {
-    "@deepseek-ai/dsh-subprocess-local": "^0.2.2-rc.5"
   }
 }
