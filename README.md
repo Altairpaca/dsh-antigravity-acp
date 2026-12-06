@@ -5,11 +5,21 @@ Independent, full-featured Antigravity ACP plugin for [DeepSeek Harness (DSH)](h
 > **Independent Evolution & Attribution**
 > This repository evolves independently from [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT). Original MIT copyright notices are preserved in [LICENSE](./LICENSE).
 
-## Web settings and recovery
+## Web settings and when they apply
 
-Open **Antigravity ACP** in Settings for Connection & models, Current session, Subagents, and Advanced & diagnostics. The catalog shows its source and refresh time. If the plugin cannot confirm a reasoning level, AGY uses its own default. Unverified historical entries are informational only; the plugin never silently routes a prompt to another model or provider. Refresh also tells the DSH picker to reload its catalog.
+**Antigravity ACP** in Settings has five sections: Connection & models, Defaults, Current session, Subagents, and Advanced & diagnostics. Every ACP-related profile setting is editable here, and none of them depends on the current conversation having selected an Antigravity model.
 
-To change startup mode or MCP tools, first select an Antigravity model in a conversation that has not started its first turn. Saving a mode records a startup preference, not confirmation from AGY. A draft cannot grant tools or writes outside the active profile's policy. Advanced profile settings use DSH's own plugin configuration form and do not edit the current draft's choices.
+Each field states its real effect boundary:
+
+- **Next AGY conversation**: process/launch flags, startup mode, extra directories, MCP gateway, prompt append, sandbox and auto-approve. Saving never kills a running conversation; it keeps its current flags until it ends naturally.
+- **Next turn**: tool-progress display, timeouts, context window, session pool, DSH agent-message forwarding, and the current conversation's ACP mode override.
+- **Next directory refresh**: model-discovery workspace.
+
+**Permission sync**: by default AGY follows the conversation's DSH permission preset — `danger-full-access` turns the AGY sandbox off and treats `approval never` as allow; `workspace-write` keeps the sandbox on; `read-only` starts in ACP `plan` mode. With `approval ask`, every ACP tool request goes through DSH approval. You can switch to a manual override, or apply a per-conversation override from the Current session tab: approval and mode apply next turn, while sandbox/auto-approve need a new conversation (the UI warns when the live process has drifted).
+
+**Subagent model checkboxes**: DSH → AGY exposes AGY models as checkboxes, and the `subagent_antigravity` tool only accepts checked models. AGY → DSH exposes DSH provider/model routes as grouped checkboxes; only checked routes become bridge roles. Both apply to newly started conversations/delegations, and saved-but-offline models stay visible instead of being silently dropped.
+
+To change startup mode or MCP tools for a draft, select an Antigravity model in a conversation that has not started its first turn. Saving a mode records a startup preference, not confirmation from AGY. A draft cannot grant tools or writes outside the active profile's policy.
 
 ## Key Features
 
