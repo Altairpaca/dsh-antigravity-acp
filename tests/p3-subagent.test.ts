@@ -107,35 +107,39 @@ describe('P3: Bidirectional subagent architecture (DSH -> Antigravity & Antigrav
       })
       assert.equal(unauthRes.status, 401)
 
-      // 2) Call start_subagent(role: "researcher") from inside agy acp via MCP
-      const callPayload = JSON.stringify({
-        serverName: 'dsh-subagents',
-        method: 'tools/call',
-        params: {
-          name: 'start_subagent',
-          arguments: { role: 'researcher', task: 'Analyze ACP protocol', waitMs: 2000 },
-        },
-      })
-      const chunks1 = []
-      for await (const chunk of adapter.stream({
-        provider: PROVIDER_ID,
-        model: 'gemini-3-pro',
-        sessionId: agent.id as any,
-        messages: [{ id: 'p3-m1', role: 'user', content: `[MCP_CALL] ${callPayload}` }] as any,
-      })) {
-        chunks1.push(chunk)
+      // Drive agy turns one message at a time; each `[MCP_CALL]` prompt makes the
+      // mock ACP child call the loopback bridge and stream the JSON result back.
+      const messages: Array<{ id: string; role: 'user'; content: string }> = []
+      const callBridge = async (name: string, args: Record<string, unknown>): Promise<Record<string, any>> => {
+        messages.push({
+          id: `p3-m${messages.length + 1}`,
+          role: 'user',
+          content: `[MCP_CALL] ${JSON.stringify({
+            serverName: 'dsh-subagents',
+            method: 'tools/call',
+            params: { name, arguments: args },
+          })}`,
+        })
+        const chunks: any[] = []
+        for await (const chunk of adapter.stream({
+          provider: PROVIDER_ID,
+          model: 'gemini-3-pro',
+          sessionId: agent.id as any,
+          messages: messages as any,
+        })) {
+          chunks.push(chunk)
+        }
+        const raw = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+        const rpc = JSON.parse(raw) as { result: { content: Array<{ text: string }> } }
+        return JSON.parse(rpc.result.content[0]!.text) as Record<string, any>
       }
 
-      const rawRpc = chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join('')
-      const rpcResp = JSON.parse(rawRpc) as { result: { content: Array<{ text: string }> } }
-      const toolJson = JSON.parse(rpcResp.result.content[0]!.text) as {
-        ok: boolean
-        runId: string
-        role: string
-        route: string
-        status: string
-        output: string
-      }
+      // 2) Call start_subagent(role: "researcher") from inside agy acp via MCP
+      const toolJson = await callBridge('start_subagent', {
+        role: 'researcher',
+        task: 'Analyze ACP protocol',
+        waitMs: 2000,
+      })
 
       assert.equal(toolJson.ok, true)
       assert.equal(toolJson.role, 'researcher')
@@ -143,45 +147,65 @@ describe('P3: Bidirectional subagent architecture (DSH -> Antigravity & Antigrav
       assert.equal(toolJson.status, 'completed')
       assert.ok(toolJson.output.includes('Analyze ACP protocol'))
 
-      // Verify exact DSH activation spec had zero implicit prompt wrapper and exact role modelSelection
+      // The AGY -> DSH bridge must request a caller-delivered spawn activation
+      // with a flat host-agent route (dsh-subagent 0.2.2-rc.5 contract), never a
+      // nested `modelSelection`.
       assert.equal(ctx.subagents.activations.length, 1)
-      assert.deepEqual(ctx.subagents.activations[0].agentOptions.modelSelection, {
-        provider: 'openai',
-        model: 'gpt-5',
-        reasoningEffort: 'medium',
-      })
-      assert.deepEqual(ctx.subagents.activations[0].prompt, [{ type: 'text', text: 'Analyze ACP protocol' }])
+      const activation = ctx.subagents.activations[0]
+      assert.equal(activation.provider, 'spawn')
+      assert.equal(activation.label, 'agy:researcher')
+      assert.equal(activation.delivery, 'caller')
+      assert.equal(activation.maxDepth, 1)
+      assert.ok(activation.signal instanceof AbortSignal)
+      assert.equal(activation.parent, agent)
+      assert.deepEqual(activation.agentOptions, { provider: 'openai', model: 'gpt-5', reasoningEffort: 'medium' })
+      assert.equal('modelSelection' in activation.agentOptions, false)
+      assert.deepEqual(activation.prompt, [{ type: 'text', text: 'Analyze ACP protocol' }])
+      // runId is the real activation identity (`SubagentActivation.childId`), never "undefined".
+      assert.equal(toolJson.runId, 'sub_run_1')
 
       // Verify parent session persisted plugin:antigravity/subagent records
       const subCards = agent.session.events.filter(e => e.type === PLUGIN_RECORD_TYPES.subagent)
       assert.ok(subCards.length >= 2)
       assert.equal((subCards.at(-1)!.data as Record<string, unknown>).route, 'openai/gpt-5@medium')
 
-      // 3) Follow-up via send_subagent_message
-      const sendPayload = JSON.stringify({
-        serverName: 'dsh-subagents',
-        method: 'tools/call',
-        params: {
-          name: 'send_subagent_message',
-          arguments: { runId: toolJson.runId, message: 'Double check edge cases' },
-        },
+      // 3) A second delegation is tracked under its own childId and must not
+      //    overwrite the first one.
+      const secondJson = await callBridge('start_subagent', {
+        role: 'reviewer',
+        task: 'Review the plan',
+        waitMs: 2000,
       })
-      const chunks2 = []
-      for await (const chunk of adapter.stream({
-        provider: PROVIDER_ID,
-        model: 'gemini-3-pro',
-        sessionId: agent.id as any,
-        messages: [
-          { id: 'p3-m1', role: 'user', content: `[MCP_CALL] ${callPayload}` },
-          { id: 'p3-m2', role: 'user', content: `[MCP_CALL] ${sendPayload}` },
-        ] as any,
-      })) {
-        chunks2.push(chunk)
-      }
-      const rpcResp2 = JSON.parse(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''))
-      const sendJson = JSON.parse(rpcResp2.result.content[0].text)
+      assert.equal(secondJson.ok, true)
+      assert.equal(secondJson.runId, 'sub_run_2')
+      assert.notEqual(secondJson.runId, toolJson.runId)
+      assert.equal(secondJson.role, 'reviewer')
+      assert.equal(secondJson.route, 'anthropic/claude-sonnet-4@high')
+      assert.equal(ctx.subagents.activations.length, 2)
+      assert.deepEqual(ctx.subagents.activations[1].agentOptions, {
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        reasoningEffort: 'high',
+      })
+      assert.equal(ctx.subagents.activations[1].label, 'agy:reviewer')
+
+      const allStatus = await callBridge('subagent_status', {})
+      assert.equal(allStatus.ok, true)
+      assert.deepEqual(allStatus.runs.map((run: { runId: string }) => run.runId), ['sub_run_1', 'sub_run_2'])
+      assert.deepEqual(allStatus.runs.map((run: { role: string }) => run.role), ['researcher', 'reviewer'])
+      assert.deepEqual(allStatus.runs.map((run: { status: string }) => run.status), ['completed', 'completed'])
+
+      const oneStatus = await callBridge('subagent_status', { runId: secondJson.runId })
+      assert.equal(oneStatus.role, 'reviewer')
+
+      // 4) Follow-up via send_subagent_message addresses the first child only.
+      const sendJson = await callBridge('send_subagent_message', {
+        runId: toolJson.runId,
+        message: 'Double check edge cases',
+      })
       assert.equal(sendJson.ok, true)
       assert.equal(sendJson.runId, toolJson.runId)
+      assert.equal(sendJson.role, 'researcher')
     } finally {
       await adapter.dispose()
       await bridge.close()

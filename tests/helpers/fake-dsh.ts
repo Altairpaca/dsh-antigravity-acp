@@ -199,12 +199,36 @@ export class FakeAgent {
   }
 }
 
+/** Minimal structural face of DSH's optional `ctx.permissionPresets` service. */
+export interface FakePermissionPresets {
+  current(session: unknown): string
+  resolve(name: string): { sandbox: string; approval: string }
+}
+
+/** Minimal structural face of DSH's `ctx.llm` directory used by `GET /models`. */
+export interface FakeLlm {
+  listProviders?(): Array<{ id: string; name: string }>
+  listModels?(provider: string): Promise<Array<{ id: string; name?: string }>>
+}
+
+export interface FakeToolsRegistry {
+  definitions(): any[]
+  register(definition: any): () => void
+  get(name: string): any
+}
+
 export function createFakeContext(options: {
   cwd?: string
   runtime?: SubprocessRuntimeLike
   webServerHost?: string
   approvalOutcome?: 'allowed-once' | 'rejected' | 'unavailable'
   userQuestionAnswer?: Record<string, unknown>
+  /** Installed as `ctx.permissionPresets` (DSH permission-sync tests). */
+  permissionPresets?: FakePermissionPresets
+  /** Installed as `ctx.llm` (settings `GET /models` tests). */
+  llm?: FakeLlm
+  /** Installs a minimal `ctx.tools` registry backed by the returned `get('tools')` value. */
+  tools?: boolean
 } = {}) {
   const cwdMap = new Map<string, string>()
   const defaultCwd = options.cwd ?? process.cwd()
@@ -257,16 +281,29 @@ export function createFakeContext(options: {
     },
     providers: registeredSubagentProviders,
     activations: [] as any[],
+    disposeCount: 0,
+    /** Replace the canned result handed to the caller of `startActivation`. */
+    resultOverride: undefined as
+      | { output?: any[]; stopReason?: string; diagnostic?: string }
+      | undefined,
     async startActivation(spec: any) {
       subagents.activations.push(spec)
-      const id = `sub_run_${subagents.activations.length}`
+      const index = subagents.activations.length
+      const childId = `sub_run_${index}`
+      const result = subagents.resultOverride ?? {
+        output: [{ type: 'text', text: `Subagent result for ${spec.role ?? 'default'}: ${JSON.stringify(spec.prompt)}` }],
+        stopReason: 'completed',
+      }
       return {
-        id,
-        result: Promise.resolve({
-          output: [{ type: 'text', text: `Subagent result for ${spec.role ?? 'default'}: ${JSON.stringify(spec.prompt)}` }],
-          stopReason: 'completed',
-        }),
-        dispose: async () => {},
+        // @deepseek-ai/dsh-subagent@0.2.2-rc.5 publishes `{ childId, name, result, dispose }`
+        // (no `id`). Stay faithful to that receipt shape so host contract
+        // mismatches surface here instead of in production.
+        childId,
+        name: `agent-${index}`,
+        result: Promise.resolve(result),
+        dispose: async () => {
+          subagents.disposeCount += 1
+        },
       }
     },
     async sendMessage(_sender: any, targetId: string, content: any) {
@@ -281,12 +318,31 @@ export function createFakeContext(options: {
     },
   }
 
+  const registeredTools = new Map<string, any>()
+  const tools: FakeToolsRegistry = {
+    definitions() {
+      return [...registeredTools.values()]
+    },
+    register(definition: any) {
+      registeredTools.set(definition.name, definition)
+      return () => {
+        registeredTools.delete(definition.name)
+      }
+    },
+    get(name: string) {
+      return registeredTools.get(name)
+    },
+  }
+
   const webServer = options.webServerHost ? { host: options.webServerHost } : undefined
   if (webServer) services.set('webServer', webServer)
   services.set('approval', approval)
   services.set('userQuestions', userQuestions)
   services.set('commands', commands)
   services.set('subagents', subagents)
+  if (options.permissionPresets) services.set('permissionPresets', options.permissionPresets)
+  if (options.llm) services.set('llm', options.llm)
+  if (options.tools) services.set('tools', tools)
 
   const ctx = {
     subprocess: runtime,
