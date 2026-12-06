@@ -42,7 +42,9 @@ export interface SubagentBridgeRuntimeLike {
     }
     signal?: AbortSignal
   }): Promise<{
-    id: string
+    childId?: string
+    name?: string
+    id?: string
     result: Promise<{
       output?: readonly { type: string; text?: string }[]
       stopReason?: string
@@ -247,7 +249,8 @@ export async function openSubagentMcpBridge(
         signal: activePromptSignal ?? NEVER_ABORTED,
       })
 
-      const runId = String(activation.id)
+      // dsh-subagent@0.2.2-rc.5 publishes `childId`; older shapes used `id`.
+      const runId = String(activation.childId ?? activation.id ?? '')
       const tracked: TrackedChild = {
         runId,
         role: route.role,

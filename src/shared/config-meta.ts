@@ -60,14 +60,14 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   { key: 'forwardAgentMessages', kind: 'checkbox', group: 'subagents', effect: 'next-turn', hint: 'forwardAgentMessagesHint' },
 
   // 高级与诊断
-  { key: 'requestTimeoutMs', kind: 'number', group: 'advanced', effect: 'next-turn' },
-  { key: 'stopGraceMs', kind: 'number', group: 'advanced', effect: 'next-turn' },
-  { key: 'contextWindow', kind: 'number', group: 'advanced', effect: 'next-turn' },
+  { key: 'requestTimeoutMs', kind: 'number', group: 'advanced', effect: 'next-conversation' },
+  { key: 'stopGraceMs', kind: 'number', group: 'advanced', effect: 'next-conversation' },
+  { key: 'contextWindow', kind: 'number', group: 'advanced', effect: 'next-conversation' },
   { key: 'maxPromptBytes', kind: 'number', group: 'advanced', effect: 'next-turn' },
   { key: 'sessionIdleTtlMs', kind: 'number', group: 'advanced', effect: 'next-turn' },
   { key: 'maxCachedSessions', kind: 'number', group: 'advanced', effect: 'next-turn' },
   { key: 'allowNonLocalhost', kind: 'checkbox', group: 'advanced', effect: 'next-conversation' },
-  { key: 'generateTitle', kind: 'checkbox', group: 'advanced', effect: 'next-conversation' },
+  { key: 'generateTitle', kind: 'checkbox', group: 'advanced', effect: 'next-turn' },
   { key: 'showToolUpdates', kind: 'checkbox', group: 'advanced', effect: 'next-turn' },
 ]
 

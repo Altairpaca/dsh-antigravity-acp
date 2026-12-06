@@ -17,7 +17,7 @@ export interface SubagentStarterLike {
     cwd?: string
     agentOptions?: { provider: string; model: string; reasoningEffort?: string }
   }): Promise<{
-    id: string
+    childId?: string
     name?: string
     result: Promise<{ output?: readonly ContentBlock[]; stopReason?: string; diagnostic?: string }>
     dispose?: () => Promise<void>

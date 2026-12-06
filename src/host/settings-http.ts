@@ -115,7 +115,9 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         sendJson(res, 200, await execute(req, new URL(req.url ?? '/', 'http://dsh.invalid')))
       } catch (error) {
         if (error instanceof HttpError) sendJson(res, error.status, { error: error.code })
-        else sendJson(res, 500, { error: 'AGY_SETTINGS_REQUEST_FAILED' })
+        else if (error instanceof Error && error.message === 'INVALID_PERMISSION_OVERRIDE') {
+          sendJson(res, 400, { error: 'INVALID_PERMISSION_OVERRIDE' })
+        } else sendJson(res, 500, { error: 'AGY_SETTINGS_REQUEST_FAILED' })
       }
     } }))
   }
