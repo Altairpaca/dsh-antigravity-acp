@@ -14,6 +14,7 @@ import {
   decodeCatalog,
   decodeModels,
   decodePermission,
+  decodeSessionInfo,
   HttpError,
   isMode,
   post,
@@ -591,10 +592,11 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
   }
 
   const selected = useSessions(selectMain)
-  const projection = useSnapshot(selected && sessions?.binding(selected.id)?.session.projections.faceOf('modelSelection') || undefined)
-  const selection = record(projection) ? projection.next ?? projection.lastUsed : undefined
-  const provider = record(selection) && typeof selection.provider === 'string' ? selection.provider : undefined
-  const isAgy = !!selected && provider === PROVIDER_ID
+  // Ask the Host for the authoritative selection: a draft's composer choice may
+  // not be projected into the client yet, and settings must never guess.
+  const sessionInfo = useResource(selected ? `session?sessionId=${encodeURIComponent(selected.id)}` : undefined, decodeSessionInfo)
+  const isAgy = !!selected && sessionInfo.data?.sessionId === selected.id && sessionInfo.data.provider === PROVIDER_ID
+  const sessionLoading = !!selected && !sessionInfo.data && !sessionInfo.failed
 
   const permissionPath = isAgy && (tab === 'defaults' || tab === 'currentSession')
     ? `permission?sessionId=${encodeURIComponent(selected!.id)}` : undefined
@@ -732,15 +734,15 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
       retry={() => void refresh()} denied={denied} t={t} />{withProfile(renderGroup('connection'))}</>,
     defaults: <><PermissionPanel {...permissionProps} withOverride={false} />
       {withProfile(renderGroup('defaults'))}</>,
-    currentSession: <>{visitedSession && (selected && provider === PROVIDER_ID
+    currentSession: <>{visitedSession && (selected && isAgy
       ? <>
         <PreSessionPanel key={`${selected.id}:${selected.blank}`} sessionId={selected.id} blank={selected.blank} t={t} />
         <PermissionPanel {...permissionProps} withOverride onChanged={permission.retry} />
       </>
       : <section className="agy-settings-box agy-settings-stack">
         <h3>{t('currentSession')}</h3>
-        <p>{t(!selected ? 'noSession' : provider ? 'otherProvider' : 'providerUnknown')}</p>
-        {selected && provider !== PROVIDER_ID && <p className="agy-muted">{t('agyOnlySession')}</p>}
+        <p>{t(!selected ? 'noSession' : sessionLoading ? 'loading' : sessionInfo.failed ? 'loadFailed' : 'otherProvider')}</p>
+        {selected && !sessionLoading && !sessionInfo.failed && !isAgy && <p className="agy-muted">{t('agyOnlySession')}</p>}
         <p className="agy-muted">{t('globalSettingsNote')}</p>
       </section>)}
     </>,

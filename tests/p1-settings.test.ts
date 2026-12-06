@@ -112,7 +112,8 @@ async function setup(dom: JSDOM, language: Locale, route: Handler) {
     describe: () => ({ ...source({ error: null }), ensure: async () => {} }),
   }
   const sessionRows = source({ byId: { 'draft-1': { id: 'draft-1', blank: true, retainedBy: { mainView: 1 } } } })
-  const projection = source({ next: { provider: 'antigravity', model: 'mock-model' } })
+  const projection = source({ pending: { provider: 'antigravity', model: 'mock-model' }, lastUsed: null })
+  const sessionProvider = source<string>('antigravity')
   const sessions = { binding: () => ({ session: { projections: { faceOf(key: string) {
     assert.equal(key, 'modelSelection'); return projection
   } } } }) }
@@ -148,6 +149,9 @@ async function setup(dom: JSDOM, language: Locale, route: Handler) {
       const query = { url, path: url.pathname.split('/').at(-1)!, method: options?.method ?? 'GET',
         body: typeof options?.body === 'string' ? JSON.parse(options.body) : undefined }
       requests.push(query)
+      if (query.path === 'session') {
+        return json({ sessionId: 'draft-1', provider: sessionProvider.getSnapshot(), model: 'mock-model', blank: true, active: false })
+      }
       return route(query)
     },
   }
@@ -191,7 +195,7 @@ async function setup(dom: JSDOM, language: Locale, route: Handler) {
   }
   return {
     host, root, cleanups, slots, dictionaries, byText, panel, open, choose, click, settle, requests,
-    projection, sessionRows, writes, formNamespaces, remount, locale, control, window: dom.window,
+    projection, sessionRows, sessionProvider, writes, formNamespaces, remount, locale, control, window: dom.window,
   }
 }
 
@@ -217,7 +221,8 @@ describe('P1: native Antigravity settings render and writes', () => {
     assert.deepEqual([...host.querySelectorAll('[role=tab]')].map(tab => tab.textContent),
       ['连接与模型', '默认行为', '当前会话', '子代理', '高级与诊断'])
     assert.deepEqual([...formNamespaces], ['antigravity'])
-    assert.equal(requests.length, 1, 'the connection tab loads only the catalog')
+    assert.deepEqual(requests.map(req => req.path).sort(), ['catalog-status', 'session'],
+      'the connection tab loads the catalog and the Host-authoritative session state')
     const effects = new Set([...host.querySelectorAll('[data-effect]')].map(el => el.getAttribute('data-effect')))
     assert.deepEqual([...effects].sort(), ['catalog', 'next-conversation', 'next-turn'])
     assert.match(host.textContent ?? '', /下个 AGY 对话生效/)
@@ -254,7 +259,8 @@ describe('P1: native Antigravity settings render and writes', () => {
   }))
 
   it('keeps global settings editable and savable without an Antigravity conversation', async () => fixture('en', defaults, async state => {
-    await act(async () => state.projection.set({ next: { provider: 'different', model: 'mock-model' } }))
+    await act(async () => state.sessionProvider.set('different'))
+    await state.remount()
     await state.open('Default behavior')
     await state.settle()
     assert.ok(!state.requests.some(req => req.path === 'permission'), 'no permission request for a non-AGY conversation')

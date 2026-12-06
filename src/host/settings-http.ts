@@ -190,6 +190,21 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         return { ok: true, ...await sessionMode(sessionId) }
       },
     })
+    mount('/session', { GET: (_req, url) => {
+      const sessionId = readSessionId(url.searchParams.get('sessionId'))
+      const agent = params.ctx.agents.get(sessionId)
+      if (!agent) throw new HttpError(404, 'AGY_SESSION_UNAVAILABLE')
+      const { openTurnStartSeq, lastTurn } = params.ctx.agents.turnBoundaryOf(agent.session)
+      const current = agent.model.current()
+      return {
+        sessionId,
+        provider: current?.provider ?? null,
+        model: current?.model ?? null,
+        reasoningEffort: current?.reasoningEffort ?? null,
+        blank: openTurnStartSeq === null && lastTurn === 0,
+        active: params.adapter.getActiveSession(sessionId) !== undefined,
+      }
+    } })
     mount('/models', { GET: () => llmCatalog() })
     mount('/permission', {
       GET: (_req, url) => params.adapter.getPermissionStatus(readSessionId(url.searchParams.get('sessionId'))),

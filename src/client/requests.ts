@@ -201,3 +201,28 @@ export function decodePermission(v: unknown): PermissionStatus {
   }
   return v as unknown as PermissionStatus & { effective: EffectivePermission }
 }
+
+export interface SessionInfo {
+  sessionId: string
+  provider: string | null
+  model: string | null
+  reasoningEffort?: string | null
+  blank: boolean
+  active: boolean
+}
+/** Authoritative session state from the Host, independent of client projections. */
+export function decodeSessionInfo(v: unknown): SessionInfo {
+  if (!record(v) || typeof v.sessionId !== 'string' || typeof v.blank !== 'boolean' || typeof v.active !== 'boolean'
+    || !(v.provider === null || typeof v.provider === 'string') || !(v.model === null || typeof v.model === 'string')
+    || !(v.reasoningEffort === undefined || v.reasoningEffort === null || typeof v.reasoningEffort === 'string')) {
+    throw new Error('Invalid session info')
+  }
+  return {
+    sessionId: v.sessionId,
+    provider: v.provider as string | null,
+    model: v.model as string | null,
+    reasoningEffort: (v.reasoningEffort ?? null) as string | null,
+    blank: v.blank,
+    active: v.active,
+  }
+}
