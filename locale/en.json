@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP",
+    "description": "Independent Antigravity ACP integration for DeepSeek Harness with native timeline cards, lossless mid-turn steer, full ACP capabilities, bidirectional subagents, and read-only-by-default MCP gateway."
+  }
+}
