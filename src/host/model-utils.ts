@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { ReasoningEffortId, type LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
 import { MAX_SINGLE_IMAGE_BYTES, MAX_TURN_IMAGE_BYTES } from '../shared/constants.ts'
 import { createLlmError } from './errors.ts'
 
@@ -70,33 +71,92 @@ export interface AttachmentsServiceLike {
   readText?(attachmentId: string, signal?: AbortSignal): Promise<{ text: string; mimeType?: string; filename?: string }>
 }
 
+export function isAcpId(value: unknown): value is string {
+  // IDs are opaque. Reject unusable IDs rather than trimming/aliasing them on dispatch.
+  return typeof value === 'string' && value.length > 0 && value.length <= 256
+    && value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value)
+}
+
+export function acpDisplayText(value: unknown, maxLength = 256): string | undefined {
+  if (typeof value !== 'string') return undefined
+  return value.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, maxLength).trimEnd() || undefined
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
 export function optionEntries(option: AcpConfigOption | undefined): AcpConfigOptionEntry[] {
-  if (!option?.options) return []
-  const result: AcpConfigOptionEntry[] = []
-  for (const entry of option.options) {
-    if ('value' in entry && typeof entry.value === 'string') {
-      result.push(entry)
-    } else if ('options' in entry && Array.isArray(entry.options)) {
-      result.push(...entry.options)
+  if (!Array.isArray(option?.options)) return []
+  const result = new Map<string, AcpConfigOptionEntry>()
+  const add = (raw: unknown): void => {
+    const entry = record(raw)
+    const value = entry?.value
+    if (!isAcpId(value)) return
+    const name = acpDisplayText(entry?.name)
+    const description = acpDisplayText(entry?.description, 1024)
+    const previous = result.get(value)
+    result.set(value, {
+      value,
+      name: previous?.name ?? name,
+      description: previous?.description ?? description,
+    })
+  }
+  for (const raw of option.options as readonly unknown[]) {
+    const entry = record(raw)
+    if (Array.isArray(entry?.options) && !('value' in entry)) {
+      for (const child of entry.options) add(child)
+    } else {
+      add(entry)
     }
   }
-  return result
+  return [...result.values()]
+}
+
+export function findSelectOption(options: unknown, category: 'model' | 'thought_level'): AcpConfigOption | undefined {
+  if (!Array.isArray(options)) return undefined
+  const matched = (options as readonly unknown[]).map(record).filter(option => option && (
+    option.category === category || (option.category == null && option.id === category)
+  ))
+  if (matched.length !== 1) return undefined
+  const raw = matched[0]!
+  if (!isAcpId(raw.id) || (raw.type != null && raw.type !== 'select')) return undefined
+  if ((options as readonly unknown[]).filter(option => record(option)?.id === raw.id).length !== 1) return undefined
+  return {
+    id: raw.id,
+    category,
+    name: acpDisplayText(raw.name),
+    currentValue: isAcpId(raw.currentValue) ? raw.currentValue : undefined,
+    options: Array.isArray(raw.options) ? optionEntries({ id: raw.id, options: raw.options }) : undefined,
+  }
 }
 
 export function optionValues(option: AcpConfigOption | undefined): string[] {
   return optionEntries(option).map(entry => entry.value)
 }
 
-export function reasoningMetadata(option: AcpConfigOption | undefined) {
+export function currentModelId(option: AcpConfigOption | undefined): string | undefined {
+  const current = option?.currentValue
+  if (!isAcpId(current)) return undefined
+  const values = optionValues(option)
+  // ACP's explicit current model is sufficient when this agent does not list alternatives.
+  // A contradictory current ID alongside valid alternatives is not a trustworthy default.
+  return values.length === 0 || values.includes(current) ? current : undefined
+}
+
+export function reasoningMetadata(option: AcpConfigOption | undefined): LlmModelReasoningInfo | undefined {
   const entries = optionEntries(option)
   if (!entries.length) return undefined
+  const current = option?.currentValue
   return {
-    supported: true,
     efforts: entries.map(entry => ({
-      id: entry.value,
-      label: entry.name || entry.value,
+      id: ReasoningEffortId(entry.value),
+      name: entry.name ?? entry.value,
+      ...(entry.description ? { description: entry.description } : {}),
     })),
-    defaultEffort: option?.currentValue ?? entries[0]!.value,
+    ...(current && entries.some(entry => entry.value === current) ? { defaultEffort: ReasoningEffortId(current) } : {}),
   }
 }
 

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { realpath, stat } from 'node:fs/promises'
 import { RequestError } from '@agentclientprotocol/sdk'
 import {
   LlmAdapter,
@@ -27,14 +29,14 @@ import {
 import { isLocalDeployment } from './deployment.ts'
 import { AntigravityError, createLlmError } from './errors.ts'
 import type { SessionLogTarget } from './event-mapper.ts'
+import { ModelCatalog, readCatalog, type CatalogSnapshot, type CatalogStatus } from './model-catalog.ts'
 import {
   analyzePendingMessages,
   buildPromptBlocks,
   hasActiveImages,
   isHumanMessage,
   messageSignature,
-  optionEntries,
-  reasoningMetadata,
+  isAcpId,
   utilityPrompt,
   type AttachmentsServiceLike,
   type DshMessageLike,
@@ -59,20 +61,8 @@ const RESTART_CONFIG_KEYS: (keyof AntigravityConfig)[] = [
   'mcpGatewayAllowWrite',
 ]
 const BRIDGE_CONFIG_KEYS: (keyof AntigravityConfig)[] = ['subagentRoute', 'subagentRoleRoutes']
-const DISCOVERY_CONFIG_KEYS: (keyof AntigravityConfig)[] = ['discoveryWorkspace']
-
-interface CatalogSnapshot {
-  readonly models: Array<{
-    readonly id: string
-    readonly name: string
-    readonly description: string
-    readonly reasoning?: ReturnType<typeof reasoningMetadata>
-  }>
-  readonly reasoning?: ReturnType<typeof reasoningMetadata>
-  readonly supportsImage: boolean
-  readonly contextWindow: number
-  readonly tier?: string
-}
+const DISCOVERY_CONFIG_KEYS: (keyof AntigravityConfig)[] = ['discoveryWorkspace', 'requestTimeoutMs', 'stopGraceMs', 'contextWindow']
+const MAX_DISCOVERY_MS = 30_000
 
 export interface AdapterAgentLike {
   readonly id: string
@@ -100,6 +90,9 @@ export interface AdapterHooks {
     config: AntigravityConfig
   }) => Promise<string | undefined>
   readonly onAvailableCommandsUpdate?: (commands: readonly AcpAvailableCommand[]) => void
+  /** Optional trusted identity boundary. Return an opaque authorization epoch, not a token.
+   *  Standard AGY ACP does not currently expose such a signal; absent this hook stale entries are never routable. */
+  readonly verifyCatalogScope?: (signal: AbortSignal) => Promise<string | undefined>
 }
 
 export interface AdapterOptions {
@@ -108,36 +101,17 @@ export interface AdapterOptions {
   readonly hooks?: AdapterHooks
 }
 
-function catalogFromSession(session: NativeAcpSession): CatalogSnapshot {
-  const modelOption = session.configOptions.find(option => option.id === 'model')
-  const thinkingOption = session.configOptions.find(option => option.category === 'thought_level')
-  const reasoning = reasoningMetadata(thinkingOption)
-  const supportsImage = session.promptCapabilities.image
-  const models = optionEntries(modelOption).map(model => ({
-    id: model.value,
-    name: model.name || model.value,
-    description: model.description || 'Antigravity ACP with native timeline & tools',
-    ...(reasoning ? { reasoning } : {}),
-  }))
-  return {
-    models,
-    ...(reasoning ? { reasoning } : {}),
-    supportsImage,
-    contextWindow: session.contextWindow || DEFAULT_CONTEXT_WINDOW,
-    ...(session.tier ? { tier: session.tier } : {}),
-  }
-}
-
 function classifyError(error: unknown): LlmError {
   if (error instanceof LlmError) return error
   if (error instanceof AntigravityError) return createLlmError(error.message, error.code)
   if (error instanceof RequestError) {
-    if (error.code === -32000) {
+    if (error.code === -32000 || error.code === 401) {
       return createLlmError(
         'Sign in with the official agy CLI outside DSH, then retry. This plugin never extracts or proxies OAuth tokens.',
         'ACP_AUTH_REQUIRED',
       )
     }
+    if (error.code === 403) return createLlmError('Antigravity denied this ACP request.', 'ACP_PERMISSION_DENIED')
     return createLlmError(`Antigravity rejected the ACP request (${error.code}): ${error.message}`, 'ACP_RPC_ERROR')
   }
   const msg = error instanceof Error ? error.message : String(error)
@@ -181,9 +155,7 @@ export class AntigravityAdapter extends LlmAdapter {
   private readonly sessionModes = new Map<string, AcpMode>()
   private readonly sessionAdditionalDirs = new Map<string, string[]>()
 
-  private catalog: CatalogSnapshot | undefined
-  private discovery: Promise<CatalogSnapshot> | undefined
-  private preferFreshDiscovery = false
+  private readonly catalog = new ModelCatalog()
   private configGeneration = 0
   private lastConfig: AntigravityConfig
   private readonly sessionIdleTtlMs: number
@@ -234,17 +206,25 @@ export class AntigravityAdapter extends LlmAdapter {
     if (sessionId && this.liveContextWindows.has(sessionId)) {
       return this.liveContextWindows.get(sessionId)!
     }
-    if (this.catalog?.contextWindow) return this.catalog.contextWindow
+    const catalog = this.catalog.available()
+    if (catalog) return catalog.contextWindow
     return snapshotConfig(this.config).contextWindow || DEFAULT_CONTEXT_WINDOW
   }
 
+  async getSessionModeStatus(sessionId: string): Promise<{ requestedMode: AcpMode | null; appliedMode: AcpMode | null }> {
+    const binding = await this.store.get(sessionId)
+    return {
+      requestedMode: this.sessionModes.get(sessionId) ?? binding?.mode ?? null,
+      appliedMode: this.getActiveSession(sessionId)?.confirmedMode ?? null,
+    }
+  }
+
   async setSessionMode(sessionId: string, mode: AcpMode): Promise<void> {
+    // Store the startup intent before publishing it. A not-yet-bound session can only hold it in memory.
+    await this.store.patch(sessionId, { mode })
     this.sessionModes.set(sessionId, mode)
     const live = this.getActiveSession(sessionId)
-    if (live) {
-      await live.setMode(mode)
-    }
-    await this.store.patch(sessionId, { mode })
+    if (live) await live.setMode(mode)
   }
 
   async listAcpSessions(cwd?: string): Promise<readonly { sessionId: string; cwd?: string; title?: string; updatedAt?: string }[]> {
@@ -424,11 +404,7 @@ export class AntigravityAdapter extends LlmAdapter {
     const discoveryChanged = DISCOVERY_CONFIG_KEYS.some(key => !sameValue(next[key], prev[key]))
     const resetCatalog = restartAll || discoveryChanged
 
-    if (resetCatalog) {
-      this.catalog = undefined
-      this.discovery = undefined
-      this.preferFreshDiscovery = discoveryChanged && !restartAll
-    }
+    if (resetCatalog) this.catalog.reset()
     if (restartAll || restartBridge) {
       this.retireAllSessions()
     } else {
@@ -468,7 +444,7 @@ export class AntigravityAdapter extends LlmAdapter {
     _model: string,
     image: Parameters<LlmAdapter['imageRequestTarget']>[2],
   ): ReturnType<LlmAdapter['imageRequestTarget']> {
-    const bytes = (image as unknown as { bytes?: number }).bytes
+    const bytes = image.bytes
     const maxBytes = typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0
       ? Math.min(bytes, MAX_SINGLE_IMAGE_BYTES)
       : MAX_SINGLE_IMAGE_BYTES
@@ -480,7 +456,6 @@ export class AntigravityAdapter extends LlmAdapter {
   }
 
   private reusableLiveSession(config: AntigravityConfig): NativeAcpSession | undefined {
-    if (this.preferFreshDiscovery) return undefined
     for (const session of this.sessions.values()) {
       if (!session.process || session.disconnected) continue
       if (
@@ -490,90 +465,163 @@ export class AntigravityAdapter extends LlmAdapter {
       ) {
         continue
       }
-      if (session.configOptions.some(option => option.id === 'model')) {
-        return session
-      }
+      return session
     }
     return undefined
   }
 
-  async discover(config = snapshotConfig(this.config)): Promise<CatalogSnapshot> {
-    this.assertDeployment(config)
-    if (this.catalog) return this.catalog
+  catalogStatus(): CatalogStatus {
+    this.syncConfig()
+    return this.catalog.status()
+  }
+
+  async refreshCatalog(): Promise<CatalogStatus> {
+    this.syncConfig()
+    if (!this.disposed) await this.discoverCatalog(true)
+    return this.catalogStatus()
+  }
+
+  private async discoverCatalog(force: boolean): Promise<void> {
+    const config = snapshotConfig(this.config)
+    await this.catalog.discover({
+      force,
+      timeoutMs: Math.min(config.requestTimeoutMs, MAX_DISCOVERY_MS),
+      probe: async (signal, identify) => {
+        this.assertDeployment(config)
+        const runtime = this.ctx.subprocess
+        const cwd = resolveDiscoveryWorkspace(config)
+        const executable = await runtime.resolveExecutable(config.binaryPath)
+        signal.throwIfAborted()
+        const firstScope = this.hooks.verifyCatalogScope
+          ? await this.verifiedCatalogScope(executable, cwd, signal)
+          : undefined
+        identify(firstScope)
+        signal.throwIfAborted()
+        // Always probe a new ACP session. Reusing a conversation can substitute its selected model for the ACP default.
+        const session = await NativeAcpSession.start({
+          runtime: { resolveExecutable: async () => executable, spawn: spec => runtime.spawn(spec) },
+          config,
+          cwd,
+          signal,
+          discoveryOnly: true,
+          onAvailableCommandsUpdate: cmds => {
+            if (!signal.aborted) this.hooks.onAvailableCommandsUpdate?.(cmds)
+          },
+        })
+        try {
+          if (this.hooks.verifyCatalogScope && firstScope !== await this.verifiedCatalogScope(executable, cwd, signal)) {
+            throw createLlmError('Antigravity authorization changed while discovering models. Retry discovery.', 'ACP_AUTH_REQUIRED')
+          }
+          const version: unknown = session.process?.initializeResult?.agentInfo
+          return readCatalog({
+            configOptions: session.configOptions,
+            supportsImage: session.promptCapabilities.image,
+            contextWindow: session.contextWindow,
+            version: version && typeof version === 'object' && 'version' in version ? version.version : undefined,
+          })
+        } finally {
+          await session.close()
+        }
+      },
+    })
+  }
+
+  private async verifiedCatalogScope(executable: string, cwd: string, signal: AbortSignal): Promise<string | undefined> {
+    const scope = await this.hooks.verifyCatalogScope?.(signal)
+    if (!scope) return undefined
+    const path = await realpath(executable)
+    const file = await stat(path, { bigint: true })
+    signal.throwIfAborted()
+    return createHash('sha256').update(JSON.stringify([
+      scope, path, cwd, file.dev.toString(), file.ino.toString(), file.size.toString(),
+      file.mtimeNs.toString(), file.ctimeNs.toString(),
+    ])).digest('hex')
+  }
+
+  async discover(signal?: AbortSignal): Promise<CatalogSnapshot> {
+    this.syncConfig()
     const generation = this.configGeneration
-    const liveSession = this.reusableLiveSession(config)
-    if (liveSession) {
-      const catalog = catalogFromSession(liveSession)
-      if (generation === this.configGeneration) this.catalog = catalog
-      return catalog
-    }
-    this.discovery ??= (async () => {
-      const session = await NativeAcpSession.start({
-        runtime: this.ctx.subprocess,
-        config,
-        cwd: resolveDiscoveryWorkspace(config),
-        onAvailableCommandsUpdate: cmds => this.hooks.onAvailableCommandsUpdate?.(cmds),
+    this.assertGeneration(generation)
+    signal?.throwIfAborted()
+    const discovery = this.discoverCatalog(false)
+    if (signal) {
+      let stop!: () => void
+      const cancelled = new Promise<never>((_, reject) => {
+        stop = () => reject(createLlmError('Antigravity discovery was cancelled.', 'ACP_CANCELLED'))
+        signal.addEventListener('abort', stop, { once: true })
+        if (signal.aborted) stop()
       })
       try {
-        return catalogFromSession(session)
+        await Promise.race([discovery, cancelled])
       } finally {
-        await session.close()
+        signal.removeEventListener('abort', stop)
       }
-    })()
-    const current = this.discovery
-    try {
-      const catalog = await current
-      if (generation === this.configGeneration && this.discovery === current) {
-        this.catalog = catalog
-        this.preferFreshDiscovery = false
-      }
-      return catalog
-    } catch (error) {
-      if (this.discovery === current) this.discovery = undefined
-      throw classifyError(error)
+    } else {
+      await discovery
+    }
+    this.assertGeneration(generation)
+    return this.catalog.current()
+  }
+
+  private assertProvider(provider: string): void {
+    if (provider !== PROVIDER_ID) {
+      throw createLlmError('This route is not owned by Antigravity. No prompt was sent.', 'ACP_MODEL_UNAVAILABLE')
     }
   }
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    this.assertProvider(provider)
     const { models, supportsImage } = await this.discover()
     const inputModalities = this.inputModalitiesFor(supportsImage)
-    return models.map(model => ({
-      ...model,
+    const stale = this.catalog.status().status === 'stale'
+    return models.map(({ id, name, description }) => ({
+      id,
+      name,
+      description,
       provider,
       inputModalities,
-    })) as unknown as LlmModelInfo[]
+      ...(stale ? { badge: { tone: 'warning', text: { en: 'Cached', zh: '缓存' } } } : {}),
+    }))
   }
 
-  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    const config = snapshotConfig(this.config)
-    const { models, reasoning, supportsImage, contextWindow } = await this.discover(config)
+  override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    this.assertProvider(provider)
+    const { models, supportsImage, contextWindow } = await this.discover(signal)
     const selected = models.find(candidate => candidate.id === model)
+    if (!selected) {
+      throw createLlmError('The selected Antigravity model is not in the catalog. Refresh the catalog and retry.', 'ACP_MODEL_UNAVAILABLE')
+    }
     return {
+      ...selected,
       provider,
-      id: model,
-      name: selected?.name ?? model,
       inputModalities: this.inputModalitiesFor(supportsImage),
-      context: { contextWindow: contextWindow || config.contextWindow || DEFAULT_CONTEXT_WINDOW },
-      ...(reasoning ? { reasoning } : {}),
-    } as unknown as LlmResolvedModelInfo
+      context: { contextWindow },
+    }
   }
 
   override async prepareCall(
     provider: string,
     model: string,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<PreparedAdapterCall> {
+    this.syncConfig()
     const generation = this.configGeneration
     const config = snapshotConfig(this.config)
-    const resolved = await this.resolveModel(provider, model)
+    const resolved = await this.resolveModel(provider, model, signal)
     this.assertGeneration(generation)
     return {
       model: resolved,
-      stream: options => this.streamWithConfig(options, config, generation),
+      stream: options => {
+        if (options.provider !== provider || options.model !== model) {
+          throw createLlmError('Antigravity prepared a different route. No prompt was sent.', 'ACP_MODEL_UNAVAILABLE')
+        }
+        return this.streamWithConfig(options, config, generation)
+      },
     }
   }
 
   override stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.syncConfig()
     return this.streamWithConfig(options, snapshotConfig(this.config), this.configGeneration)
   }
 
@@ -593,10 +641,11 @@ export class AntigravityAdapter extends LlmAdapter {
       runtime: this.ctx.subprocess,
       config,
       cwd: resolveDiscoveryWorkspace(config),
+      signal: options.signal,
     })
     try {
       this.assertGeneration(generation)
-      await session.applySelection(options.model, options.reasoningEffort)
+      await session.applySelection(options.model, options.reasoningEffort, options.signal)
       this.assertGeneration(generation)
       const prompt = utilityPrompt({
         system: options.system,
@@ -608,7 +657,7 @@ export class AntigravityAdapter extends LlmAdapter {
           'ACP_PROMPT_TOO_LARGE',
         )
       }
-      yield* session.prompt(prompt, options.signal)
+      yield* session.prompt(prompt, options.signal, { model: options.model, effort: options.reasoningEffort })
     } finally {
       await session.close()
     }
@@ -632,13 +681,6 @@ export class AntigravityAdapter extends LlmAdapter {
   private syncUsageMetadata(sessionId: string, usage: AcpUsageSnapshot): void {
     if (usage.size > 0) {
       this.liveContextWindows.set(sessionId, usage.size)
-      if (this.catalog) {
-        this.catalog = {
-          ...this.catalog,
-          contextWindow: usage.size,
-          ...(usage.tier ? { tier: usage.tier } : {}),
-        }
-      }
       void this.store
         .patch(sessionId, {
           contextWindow: usage.size,
@@ -655,6 +697,9 @@ export class AntigravityAdapter extends LlmAdapter {
   ): AsyncGenerator<StreamChunk> {
     this.assertGeneration(generation)
     this.assertDeployment(config)
+    this.assertProvider(options.provider)
+    if (!isAcpId(options.model)) throw createLlmError('Antigravity requires an exact model ID. No prompt was sent.', 'ACP_MODEL_UNAVAILABLE')
+    if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
 
     if (options.purpose === 'compaction') {
       throw createLlmError(
@@ -663,7 +708,13 @@ export class AntigravityAdapter extends LlmAdapter {
       )
     }
     if (options.purpose !== undefined || options.sessionId === undefined) {
-      yield* this.utility(options, config, generation)
+      try {
+        yield* this.utility(options, config, generation)
+      } catch (error) {
+        this.catalog.observeAuthorizationFailure(error)
+        if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+        throw classifyError(error)
+      }
       return
     }
 
@@ -678,7 +729,7 @@ export class AntigravityAdapter extends LlmAdapter {
 
     const cwd = this.ctx.workingDirectory.get(agent.session)
     const messages = options.messages as unknown as readonly DshMessageLike[]
-    let binding = await this.store.get(sessionId)
+    const binding = await this.store.get(sessionId)
     this.assertGeneration(generation)
 
     if (!binding && messages.filter(isHumanMessage).length !== 1) {
@@ -716,7 +767,10 @@ export class AntigravityAdapter extends LlmAdapter {
     const pendingHumanMessages = analysis.pendingHuman.map(entry => entry.message)
     const pendingKeys = analysis.pendingHuman.map(entry => entry.key)
 
-    this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
+    if (this.activePrompts.has(sessionId)) {
+      throw createLlmError('An Antigravity prompt is already running on this session.', 'ACP_CONCURRENT_PROMPT_REJECTED')
+    }
+    this.activePrompts.set(sessionId, 1)
     this.clearIdleTimer(sessionId)
     let session = this.sessions.get(sessionId)
 
@@ -756,6 +810,7 @@ export class AntigravityAdapter extends LlmAdapter {
             approval: this.ctx.get?.('approval') as ApprovalServiceLike | undefined,
             userQuestions: this.ctx.get?.('userQuestions') as UserQuestionsServiceLike | undefined,
             cwd,
+            signal: options.signal,
             sessionId: binding?.agySessionId,
             bridges,
             sessionOptions,
@@ -770,19 +825,17 @@ export class AntigravityAdapter extends LlmAdapter {
               if (info.title) this.syncSessionTitle(agent, sessionId, info.title)
             },
             onAvailableCommandsUpdate: cmds => this.hooks.onAvailableCommandsUpdate?.(cmds),
-            onModeUpdate: mode => {
-              this.sessionModes.set(sessionId, mode)
-              void this.store.patch(sessionId, { mode }).catch(() => {})
-            },
           })
           this.assertGeneration(generation)
         } catch (error) {
           await session?.close()
+          this.catalog.observeAuthorizationFailure(error)
+          if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
           throw classifyError(error)
         }
 
         const desiredMode = this.sessionModes.get(sessionId) ?? binding?.mode
-        if (desiredMode && desiredMode !== session.mode) {
+        if (desiredMode && desiredMode !== session.confirmedMode) {
           await session.setMode(desiredMode).catch(() => {})
         }
 
@@ -824,28 +877,46 @@ export class AntigravityAdapter extends LlmAdapter {
       }
 
       try {
-        await session.applySelection(options.model, options.reasoningEffort)
+        await session.applySelection(options.model, options.reasoningEffort, options.signal)
         this.assertGeneration(generation)
 
         // Commit forwardedMessageIds right at dispatch (after all generation & preflight checks pass)
         const nextForwardedIds = [...new Set([...forwardedSet, ...pendingKeys])]
         const lastSig = messageSignature(pendingHumanMessages.at(-1)!)
+        const requestedMode = this.sessionModes.get(sessionId) ?? binding?.mode
+        session.assertSelection(options.model, options.reasoningEffort)
+        if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
         const updatedBinding: SessionBinding = {
           ...(binding ?? {}),
           agySessionId: session.sessionId,
           cwd,
           forwardedMessageIds: nextForwardedIds,
           lastUserSignature: lastSig,
-          mode: session.mode,
+          ...(requestedMode ? { mode: requestedMode } : {}),
           contextWindow: session.contextWindow,
           ...(session.tier ? { tier: session.tier } : {}),
           ...(session.title ? { title: session.title } : {}),
         }
         await this.store.put(sessionId, updatedBinding)
+        try {
+          this.assertGeneration(generation)
+          session.assertSelection(options.model, options.reasoningEffort)
+          if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+        } catch (error) {
+          // Storage may yield between selection and dispatch. No prompt has been attempted;
+          // remove this turn's staged watermark so a fresh attempt is possible.
+          await this.store.patch(sessionId, {
+            forwardedMessageIds: [...forwardedSet],
+            lastUserSignature: binding?.lastUserSignature,
+          }).catch(() => this.ctx.logger?.warn?.('Could not roll back an unsent Antigravity prompt watermark.'))
+          throw error
+        }
         for (const k of pendingKeys) this.recordForwardedMessage(sessionId, k, lastSig)
 
-        yield* session.prompt(promptBlocks, options.signal)
+        yield* session.prompt(promptBlocks, options.signal, { model: options.model, effort: options.reasoningEffort })
       } catch (error) {
+        this.catalog.observeAuthorizationFailure(error)
+        if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
         throw classifyError(error)
       }
     } finally {
@@ -870,6 +941,7 @@ export class AntigravityAdapter extends LlmAdapter {
   async dispose(): Promise<void> {
     this.disposed = true
     this.configGeneration += 1
+    this.catalog.reset()
     for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
     const sessions = [...this.sessions.values()]
     this.sessions.clear()

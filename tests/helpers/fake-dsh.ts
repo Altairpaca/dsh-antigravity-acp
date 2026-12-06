@@ -304,7 +304,7 @@ export function createFakeContext(options: {
       },
       register(agent: FakeAgent) {
         agentsMap.set(agent.id, agent)
-        emitter.emit('agent/created', agent)
+        emitter.emit('agent/created', { agent, source: 'fresh' })
       },
       list() {
         return [...agentsMap.values()]

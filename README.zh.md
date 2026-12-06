@@ -5,6 +5,12 @@
 > **独立演进与版权声明**
 > 本仓库基于 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT 协议）的设计基线重构并独立演进，原上游 MIT 版权声明完整保留于 [LICENSE](./LICENSE)。
 
+## Web 设置与故障恢复
+
+设置侧栏的 **Antigravity ACP** 分为连接与模型、当前会话、子代理、高级与诊断。连接与模型会标注目录来源和刷新时间。推理档位缺失或无法确认时使用 AGY 自身默认值；无法验证的历史目录仅供参考，不会自动选用其他模型或 provider。点击刷新后，DSH 模型选择器同步重新读取目录。
+
+切换到一个**尚未发送首条消息且已选择 Antigravity 模型**的会话，才能编辑当前会话的启动模式和 MCP 工具。保存模式仅记录启动意向，不等于 AGY 已确认应用。工具选择不超出当前 profile 的允许范围；若配置禁止写入，草稿不能覆盖它。高级设置使用 DSH 自己的插件配置表单，不修改当前会话的单独设置。
+
 ## 核心特性
 
 - **原生中间步骤时间线卡片**：通过 `@deepseek-ai/dsh-session` 官方 `appendPluginRecord` 持久化 `plugin:antigravity/tool-call`、`plugin:antigravity/plan`、`plugin:antigravity/subagent`、`plugin:antigravity/command`，并同步写入 `todo/write` 驱动原生 `TodoPanel`；`reasoning-delta` 仅保留给真正的 `agent_thought_chunk`。

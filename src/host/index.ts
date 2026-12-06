@@ -1,9 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { ACP_MODES, PLUGIN_NAME, PROVIDER_ID, type AcpMode } from '../shared/constants.ts'
-import type { McpGatewaySelection } from '../shared/types.ts'
+import { PLUGIN_NAME, PROVIDER_ID } from '../shared/constants.ts'
 import { AntigravityAdapter, type AdapterContextLike } from './adapter.ts'
 import { BindingStore } from './binding-store.ts'
-import { Config, parseSubagentRoleRoutes, resolveConfig, snapshotConfig, type AntigravityConfig } from './config.ts'
+import { Config, parseSubagentRoleRoutes, resolveConfig, snapshotConfig } from './config.ts'
 import { isLocalDeployment } from './deployment.ts'
 import {
   McpGatewayRegistry,
@@ -14,6 +13,7 @@ import { installModelFamilyGuard } from './model-family-guard.ts'
 import type { SessionBridgeLike } from './native-session.ts'
 import { buildPromptAppendPreview } from './prompt-append.ts'
 import { SlashCommandBridge, type CommandRuntimeLike } from './slash-commands.ts'
+import { registerPluginHttpRoutes } from './settings-http.ts'
 import { installSteerRouter } from './steer-router.ts'
 import { openSubagentMcpBridge } from './subagent/mcp-bridge.ts'
 import { registerAntigravitySubagentProviders, type SubagentRegistryLike } from './subagent/provider.ts'
@@ -30,201 +30,6 @@ export const inject = [
 ] as const
 
 export { Config }
-
-interface WebServerRouteLike {
-  register?(route: {
-    kind: 'exact' | 'prefix'
-    path: string
-    handler: (req: any, res: any) => void | Promise<void>
-  }): () => void
-  get?(path: string, handler: (req: any, res: any) => any): () => void
-  post?(path: string, handler: (req: any, res: any) => any): () => void
-}
-
-function registerPluginHttpRoutes(params: {
-  ctx: Context
-  config: AntigravityConfig
-  adapter: AntigravityAdapter
-  gatewayRegistry: McpGatewayRegistry
-}): () => void {
-  const webServer = (params.ctx as unknown as { get?(s: string): unknown }).get?.('webServer') as
-    | WebServerRouteLike
-    | undefined
-  if (!webServer || (!webServer.register && !webServer.get)) return () => {}
-
-  const disposers: Array<() => void> = []
-
-  const sendJson = (res: any, status: number, payload: unknown) => {
-    if (typeof res.status === 'function' && typeof res.json === 'function') {
-      res.status(status).json(payload)
-      return
-    }
-    const body = JSON.stringify(payload)
-    res.writeHead?.(status, {
-      'content-type': 'application/json; charset=utf-8',
-      'content-length': Buffer.byteLength(body),
-    })
-    res.end?.(body)
-  }
-
-  const readJsonBody = async (req: any): Promise<Record<string, unknown>> => {
-    if (req.body && typeof req.body === 'object') return req.body as Record<string, unknown>
-    return new Promise((resolve, reject) => {
-      const chunks: Buffer[] = []
-      req.on?.('data', (c: Buffer) => chunks.push(c))
-      req.on?.('end', () => {
-        try {
-          const text = Buffer.concat(chunks).toString('utf8').trim()
-          resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {})
-        } catch (err) {
-          reject(err)
-        }
-      })
-      req.on?.('error', reject)
-    })
-  }
-
-  const mount = (
-    method: 'GET' | 'POST',
-    path: string,
-    handler: (req: any, res: any) => Promise<void> | void,
-  ) => {
-    if (webServer.register) {
-      disposers.push(
-        webServer.register({
-          kind: 'exact',
-          path,
-          handler: async (req, res) => {
-            if ((req.method ?? 'GET').toUpperCase() !== method) {
-              sendJson(res, 405, { error: `Method ${req.method} not allowed` })
-              return
-            }
-            await handler(req, res)
-          },
-        }),
-      )
-      return
-    }
-    if (method === 'GET' && webServer.get) {
-      disposers.push(webServer.get(path, handler))
-    } else if (method === 'POST' && webServer.post) {
-      disposers.push(webServer.post(path, handler))
-    }
-  }
-
-  mount('GET', '/plugins/antigravity/prompt-preview', async (req, res) => {
-    try {
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-      const sessionId = url.searchParams.get('sessionId') ?? undefined
-      const snap = snapshotConfig(params.config)
-      const agent = sessionId
-        ? (params.ctx as unknown as AdapterContextLike).agents.get(sessionId)
-        : undefined
-      const toolsService = (params.ctx as unknown as { get?(s: string): unknown }).get?.('tools') as
-        | DshToolsServiceLike
-        | undefined
-      const catalog = params.gatewayRegistry.listAvailableTools({
-        toolsService,
-        allowedPlugins: snap.mcpGatewayAllowedPlugins,
-        allowWriteTools: snap.mcpGatewayAllowWrite,
-        sessionId,
-      })
-      const memoryEnabled = catalog.selection.enabledTools.some(t => t.startsWith('memory_'))
-      const preview = await buildPromptAppendPreview({
-        ctx: params.ctx as unknown as Record<string, unknown>,
-        agent,
-        includeMemoryGuidance: snap.enableMcpGateway && memoryEnabled,
-        allowMemoryWrite: catalog.selection.allowWriteTools,
-      })
-      sendJson(res, 200, preview)
-    } catch (error) {
-      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
-    }
-  })
-
-  mount('GET', '/plugins/antigravity/mcp-tools', async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    const sessionId = url.searchParams.get('sessionId') ?? undefined
-    const snap = snapshotConfig(params.config)
-    const toolsService = (params.ctx as unknown as { get?(s: string): unknown }).get?.('tools') as
-      | DshToolsServiceLike
-      | undefined
-    const catalog = params.gatewayRegistry.listAvailableTools({
-      toolsService,
-      allowedPlugins: snap.mcpGatewayAllowedPlugins,
-      allowWriteTools: snap.mcpGatewayAllowWrite,
-      sessionId,
-    })
-    sendJson(res, 200, catalog)
-  })
-
-  mount('POST', '/plugins/antigravity/mcp-selection', async (req, res) => {
-    try {
-      const body = await readJsonBody(req)
-      const sessionId = String(body.sessionId ?? '').trim()
-      if (!sessionId) {
-        sendJson(res, 400, { error: 'sessionId is required' })
-        return
-      }
-      const selection: McpGatewaySelection = {
-        enabledTools: Array.isArray(body.enabledTools) ? body.enabledTools.map(String) : [],
-        allowWriteTools: Boolean(body.allowWriteTools),
-        enabledPlugins: Array.isArray(body.enabledPlugins) ? body.enabledPlugins.map(String) : ['dsh-memory'],
-      }
-      params.gatewayRegistry.setSelection(sessionId, selection)
-      sendJson(res, 200, { ok: true, selection })
-    } catch (error) {
-      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-  })
-
-  mount('POST', '/plugins/antigravity/mode', async (req, res) => {
-    try {
-      const body = await readJsonBody(req)
-      const sessionId = String(body.sessionId ?? '').trim()
-      const mode = String(body.mode ?? '').trim() as AcpMode
-      if (!sessionId || !ACP_MODES.includes(mode)) {
-        sendJson(res, 400, { error: `Valid sessionId and mode (${ACP_MODES.join(', ')}) are required.` })
-        return
-      }
-      await params.adapter.setSessionMode(sessionId, mode)
-      sendJson(res, 200, { ok: true, mode })
-    } catch (error) {
-      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
-    }
-  })
-
-  mount('GET', '/plugins/antigravity/sessions', async (req, res) => {
-    try {
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-      const cwd = url.searchParams.get('cwd') ?? undefined
-      const sessions = await params.adapter.listAcpSessions(cwd)
-      sendJson(res, 200, { sessions })
-    } catch (error) {
-      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
-    }
-  })
-
-  mount('POST', '/plugins/antigravity/fork', async (req, res) => {
-    try {
-      const body = await readJsonBody(req)
-      const sourceSessionId = String(body.sourceSessionId ?? '').trim()
-      const targetSessionId = typeof body.targetSessionId === 'string' ? body.targetSessionId.trim() : undefined
-      if (!sourceSessionId) {
-        sendJson(res, 400, { error: 'sourceSessionId is required' })
-        return
-      }
-      const result = await params.adapter.forkAcpSession(sourceSessionId, targetSessionId)
-      sendJson(res, 200, { ok: true, ...result })
-    } catch (error) {
-      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
-    }
-  })
-
-  return () => {
-    for (const d of disposers) d?.()
-  }
-}
 
 export async function apply(ctx: Context, input?: Record<string, unknown>): Promise<void> {
   const config = resolveConfig(input)
@@ -324,7 +129,12 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
       })
     }
 
-    const disposeRoutes = registerPluginHttpRoutes({ ctx, config, adapter, gatewayRegistry })
+    ctx.inject(['webServer', 'connection'], routeCtx => {
+      routeCtx.effect(() => registerPluginHttpRoutes({
+        ctx: routeCtx, config, adapter, gatewayRegistry,
+        onCatalogRefreshed: () => registration.replace([PROVIDER_ID]),
+      }), 'antigravity: settings routes')
+    })
 
     ;(ctx as unknown as { on(e: string, cb: () => void): void }).on('loader/volatile-update', () => {
       const { replaceModels } = adapter.syncConfig()
@@ -334,7 +144,6 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     })
 
     ;(ctx as unknown as { effect(fn: () => () => void): void }).effect(() => () => {
-      disposeRoutes()
       disposeSubagents?.()
       disposeSteer()
       disposeGuard()

@@ -157,14 +157,105 @@ const CSS_TEXT = `
   gap: 8px;
   font-size: 12px;
 }
+
+.agy-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 720px;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.agy-settings :is(h2, h3, p, dl, ul, fieldset) { margin: 0; }
+.agy-settings h2 { font-size: 20px; font-weight: 600; }
+.agy-settings h3 { font-size: 14px; font-weight: 600; }
+.agy-settings small, .agy-settings .agy-muted { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.agy-settings-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.agy-settings [hidden] { display: none; }
+.agy-settings-tabs {
+  display: flex;
+  gap: clamp(8px, 2vw, 18px);
+  padding: 2px 3px;
+  overflow: auto;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+.agy-settings button[role='tab'] {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 3px;
+  white-space: nowrap;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+}
+.agy-settings button[role='tab'][aria-selected='true'] { border-bottom-color: currentColor; color: var(--dsw-alias-label-primary); font-weight: 600; }
+.agy-settings-box {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 12px);
+  min-width: 0;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.agy-settings-row, .agy-settings-field { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.agy-settings-heading, .agy-settings-field { justify-content: space-between; }
+.agy-settings-field > span { min-width: 0; }
+.agy-settings-field small, .agy-settings-tool-list small { display: block; }
+.agy-settings-field > input { flex: 1 1 11em; max-width: 18em; }
+.agy-settings :is(button:not([role='tab']), select, input:not([type='checkbox'])) {
+  box-sizing: border-box;
+  min-height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+  color: inherit;
+  font: inherit;
+}
+.agy-settings :is(button, summary) { cursor: pointer; }
+.agy-settings button:hover:not(:disabled), .agy-settings summary:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.agy-settings :disabled { color: var(--dsw-alias-label-dimmed); cursor: not-allowed; }
+.agy-settings :focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.agy-settings [role='alert'] { color: var(--dsw-alias-state-error-primary); }
+.agy-settings-badge {
+  align-self: flex-start;
+  border-radius: var(--dsw-radius-sm, 8px);
+  padding: 3px 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  font-size: 12px;
+}
+.agy-settings-badge[data-state='ready'] { color: var(--dsw-alias-state-success-primary); }
+.agy-settings-badge[data-state='stale'] { color: var(--dsw-alias-state-warn-label); }
+.agy-settings-badge[data-state='unavailable'] { color: var(--dsw-alias-state-error-primary); }
+.agy-settings-facts { display: flex; flex-direction: column; gap: 4px; }
+.agy-settings-facts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.agy-settings-facts dt { color: var(--dsw-alias-label-secondary); }
+.agy-settings-facts dd { margin: 0; }
+.agy-settings details[open] > summary { margin-bottom: 8px; }
+.agy-settings-tools { display: flex; flex-direction: column; gap: 10px; }
+.agy-settings-check { display: flex; align-items: flex-start; gap: 8px; }
+.agy-settings-check input { flex: none; margin: .28em 0 0; accent-color: var(--dsw-alias-brand-primary); }
+.agy-settings-tool-list { list-style: none; padding: 0 3px; max-height: 14rem; overflow: auto; }
+.agy-settings-tool-list li { padding: 5px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.agy-settings-models code { color: var(--dsw-alias-label-secondary); }
+.agy-settings .agy-pre { background: var(--dsw-alias-bg-module-platform); }
 `
 
-export function ensureStylesInjected(): void {
-  if (typeof document === 'undefined') return
-  if (document.querySelector(`style[data-plugin-css=${JSON.stringify(STYLE_TAG_ID)}]`)) return
+export function installStyles(): () => void {
+  if (typeof document === 'undefined') return () => {}
   const tag = document.createElement('style')
   tag.dataset.plugin = PLUGIN_ID
   tag.dataset.pluginCss = STYLE_TAG_ID
   tag.textContent = CSS_TEXT
   document.head.appendChild(tag)
+  return () => tag.remove()
 }

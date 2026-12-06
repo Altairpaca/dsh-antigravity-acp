@@ -123,7 +123,7 @@ export function installSteerRouter(deps: SteerRouterDeps): () => void {
   for (const existing of deps.ctx.agents?.list?.() ?? []) {
     attachAgent(existing)
   }
-  const offCreated = deps.ctx.on('agent/created', attachAgent)
+  const offCreated = deps.ctx.on('agent/created', ({ agent }: { agent: SteerAgentLike }) => attachAgent(agent))
 
   return () => {
     offCreated()
