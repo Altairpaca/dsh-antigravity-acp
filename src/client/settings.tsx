@@ -550,6 +550,7 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
   const [draft, setDraft] = useState<ProfileDraft>()
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const [confirmSandbox, setConfirmSandbox] = useState(false)
+  const [confirmAutoApprove, setConfirmAutoApprove] = useState(false)
   const profile = snapshot?.status === 'ready' ? snapshot.value : undefined
   const stale = draft !== undefined && snapshot?.revision !== draft.revision
   const writable = !!profile && snapshot?.writable === true && typeof snapshot.revision === 'number' && !stale && saveStatus !== 'saving'
@@ -564,13 +565,22 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
       return Object.keys(fields).length ? { revision: before?.revision ?? revision, fields } : undefined
     })
     if (key === 'sandbox') setConfirmSandbox(false)
+    if (key === 'autoApproveTools') setConfirmAutoApprove(false)
     setSaveStatus('idle')
   }
-  const discard = () => { setDraft(undefined); setConfirmSandbox(false); setSaveStatus('idle') }
-  const requiresConfirmation = draft?.fields.sandbox === false
+  const discard = () => {
+    setDraft(undefined)
+    setConfirmSandbox(false)
+    setConfirmAutoApprove(false)
+    setSaveStatus('idle')
+  }
+  const needsSandboxConfirm = draft?.fields.sandbox === false
+  const needsAutoApproveConfirm = draft?.fields.autoApproveTools === true
+  const requiresConfirmation = needsSandboxConfirm || needsAutoApproveConfirm
+  const confirmationGiven = (!needsSandboxConfirm || confirmSandbox) && (!needsAutoApproveConfirm || confirmAutoApprove)
   const draftValid = !draft || Object.entries(draft.fields).every(([key, value]) => fieldIsValid(key, value))
   const save = async () => {
-    if (!form || !draft || !writable || !draftValid || (requiresConfirmation && !confirmSandbox)) return
+    if (!form || !draft || !writable || !draftValid || (requiresConfirmation && !confirmationGiven)) return
     setSaveStatus('saving')
     try {
       const ops = Object.entries(draft.fields).map(([key, value]): Operation => ({ op: 'set', path: [key], value }))
@@ -765,12 +775,19 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
     {(draft || saveStatus !== 'idle') && <div className="agy-settings-box agy-settings-stack" data-agy-save-bar="true">
       {stale && <p role="alert">{t('profileStale')}</p>}
       {requiresConfirmation && !stale && <>
-        <p>{t('sandboxWarning')}</p>
-        <label className="agy-settings-check"><input type="checkbox" checked={confirmSandbox} disabled={!writable}
-          onChange={event => setConfirmSandbox(event.target.checked)} /> {t('confirmSandbox')}</label>
+        {needsSandboxConfirm && <>
+          <p>{t('sandboxWarning')}</p>
+          <label className="agy-settings-check"><input type="checkbox" checked={confirmSandbox} disabled={!writable}
+            onChange={event => setConfirmSandbox(event.target.checked)} /> {t('confirmSandbox')}</label>
+        </>}
+        {needsAutoApproveConfirm && <>
+          <p>{t('autoApproveWarning')}</p>
+          <label className="agy-settings-check"><input type="checkbox" checked={confirmAutoApprove} disabled={!writable}
+            onChange={event => setConfirmAutoApprove(event.target.checked)} /> {t('confirmAutoApprove')}</label>
+        </>}
       </>}
       <div className="agy-settings-row">
-        {draft && <><button type="button" disabled={!writable || !draftValid || requiresConfirmation && !confirmSandbox}
+        {draft && <><button type="button" disabled={!writable || !draftValid || requiresConfirmation && !confirmationGiven}
           onClick={() => void save()}>{t('saveSettings')}</button>
           <button type="button" disabled={saveStatus === 'saving'} onClick={discard}>{t('discard')}</button></>}
         <SaveFeedback status={saveStatus} success="settingsSaved" dirty={!!draft} t={t} />

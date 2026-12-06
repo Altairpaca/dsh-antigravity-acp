@@ -198,6 +198,8 @@
     "permissionNoAgyConversation": "当前会话未使用 Antigravity；DSH 权限预设会在下个 AGY 对话开始时采样。",
     "forwardAgentMessages": "转发 DSH 团队/子代理消息",
     "forwardAgentMessagesHint": "开启后，source.kind=agent-message 的消息会以带来源前缀的用户提示进入 AGY；subagent-settled 等宿主上下文不会触发新一轮。下轮生效。",
-    "overrideSessionHint": "在“当前会话”页设置本对话的权限覆盖。"
+    "overrideSessionHint": "在“当前会话”页设置本对话的权限覆盖。",
+    "autoApproveWarning": "开启工具免确认会让后续 AGY 会话跳过逐次工具审批（--dangerously-skip-permissions）。只在完全信任该配置档时开启。",
+    "confirmAutoApprove": "我确认让此配置档的 AGY 跳过工具审批。"
   }
 }

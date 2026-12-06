@@ -445,4 +445,31 @@ describe('P1: native Antigravity settings render and writes', () => {
       assert.ok(!state.requests.some(req => req.method === 'POST'))
     })
   })
+  it('requires an explicit confirmation before saving manual auto-approve', async () => fixture('en', defaults, async state => {
+    await state.open('Default behavior')
+    await state.settle()
+    const follow = state.panel().querySelector<HTMLInputElement>('[data-field="permissionFollowDsh"] input[type=checkbox]')!
+    await act(async () => follow.click())
+    const autoApprove = state.panel().querySelector<HTMLInputElement>('[data-field="autoApproveTools"] input[type=checkbox]')!
+    assert.equal(autoApprove.disabled, false, 'manual mode exposes the override')
+    await act(async () => autoApprove.click())
+    const save = () => state.byText<HTMLButtonElement>('button', 'Save profile settings')
+    assert.equal(save().disabled, true, 'saving auto-approve requires confirmation')
+    const bar = state.host.querySelector<HTMLElement>('[data-agy-save-bar]')
+    assert.ok(bar)
+    assert.match(bar.textContent ?? '', /--dangerously-skip-permissions/)
+    const confirm = bar.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    await act(async () => confirm.click())
+    assert.equal(save().disabled, false)
+    await act(async () => save().click())
+    assert.deepEqual(state.writes.at(-1), {
+      operations: [
+        { op: 'set', path: ['permissionFollowDsh'], value: false },
+        { op: 'set', path: ['autoApproveTools'], value: true },
+      ],
+      revision: 7,
+    })
+    assert.match(state.host.textContent ?? '', /Profile settings saved/)
+  }))
+
 })
