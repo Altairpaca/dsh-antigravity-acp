@@ -248,6 +248,62 @@ const CSS_TEXT = `
 .agy-settings-tool-list li { padding: 5px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
 .agy-settings-models code { color: var(--dsw-alias-label-secondary); }
 .agy-settings .agy-pre { background: var(--dsw-alias-bg-module-platform); }
+.agy-settings h4 { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.agy-settings-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.agy-settings-effect {
+  flex: none;
+  display: inline-block;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+  white-space: nowrap;
+}
+.agy-settings-effect[data-effect='next-conversation'] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.agy-settings-effect[data-effect='next-turn'] { border-color: var(--dsw-alias-state-warn-label); color: var(--dsw-alias-state-warn-label); }
+.agy-settings-effect[data-effect='catalog'] { border-color: var(--dsw-alias-state-success-primary); color: var(--dsw-alias-state-success-primary); }
+.agy-settings-field { min-width: 0; }
+.agy-settings-field > span { display: flex; flex-direction: column; gap: 2px; }
+.agy-settings-field-checkbox { align-items: flex-start; }
+.agy-settings-field-checkbox .agy-settings-check { flex: 1 1 15em; }
+.agy-settings-composite { gap: 10px; }
+.agy-settings-choice-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.agy-settings-choice { min-width: 0; padding: 3px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.agy-settings-choice:last-child { border-bottom: 0; }
+.agy-settings-choice code, .agy-settings-chip code, .agy-settings-role-row code { color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.agy-settings-choice .agy-settings-check span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.agy-settings-choice small, .agy-settings-stale small { color: var(--dsw-alias-state-warn-label); }
+.agy-settings-stale { opacity: 0.85; }
+.agy-settings-route-groups { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.agy-settings-route-group { border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm, 8px); padding: 6px 10px 8px; margin: 0; min-width: 0; }
+.agy-settings-route-group legend { padding: 0 4px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.agy-settings-chips { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.agy-settings-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 4px 2px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; font-size: 12px; }
+.agy-settings-chip button, .agy-settings-role-row button { min-height: 24px; padding: 1px 6px; font-size: 12px; }
+.agy-settings-list-editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.agy-settings-role-map { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.agy-settings-role-rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.agy-settings-role-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.agy-settings-role-row input { flex: 1 1 12em; }
+.agy-settings-override { margin-top: 4px; }
+.agy-settings-override legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
+.agy-settings-map { list-style: disc; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.agy-settings-warning { color: var(--dsw-alias-state-warn-label); }
+.agy-settings-advanced > summary { font-weight: 600; }
+.agy-settings-advanced { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+@media (max-width: 560px) {
+  .agy-settings-field > input, .agy-settings-field > select { flex: 1 1 100%; max-width: 100%; }
+  .agy-settings-heading { align-items: flex-start; }
+}
 `
 
 export function installStyles(): () => void {

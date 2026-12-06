@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { EffectivePermission } from '../../shared/types.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
   assertUsableCwd,
-  NO_START_CAPABILITIES,
   type ContinuableCreateRequest,
   type ContinuableCreateSpec,
   type ResolvedSubagentStartRequest,
@@ -27,6 +27,8 @@ export interface AntigravitySubagentProviderOptions {
   readonly runtime: SubprocessRuntimeLike
   readonly defaultModel?: string
   readonly getParentSession?: (parentId: string) => SessionLogTarget | undefined
+  /** Resolve the caller conversation's permission plan for the child ACP session. */
+  readonly resolvePermission?: (parent: unknown) => EffectivePermission | undefined
   readonly onError?: (error: Error, stopReason: SubagentStopReason) => void
 }
 
@@ -69,7 +71,15 @@ function mapFinishToSubagentStop(kind: string): SubagentStopReason {
  */
 export class AntigravityOneShotSubagentProvider implements SubagentProvider {
   readonly name: string
-  readonly capabilities: SubagentCapabilities = NO_START_CAPABILITIES
+  // This backend applies an explicit provider/model/effort onto its own ACP
+  // session, so it does support start-time agentOptions even though it has no
+  // local DSH Agent, preset selection, output schema, or depth cap.
+  readonly capabilities: SubagentCapabilities = {
+    agentOptions: true,
+    agentPreset: false,
+    outputSchema: false,
+    depthLimit: false,
+  }
   readonly inheritsParentContext = false
   private readonly options: AntigravitySubagentProviderOptions
 
@@ -87,14 +97,22 @@ export class AntigravityOneShotSubagentProvider implements SubagentProvider {
     const config = snapshotConfig(this.options.config)
 
     // Publish ONLY after official agy acp initialize + session/new succeed
+    const permission = this.options.resolvePermission?.(request.parent)
     const childSession = await NativeAcpSession.start({
       runtime: this.options.runtime,
       config,
       cwd,
+      ...(permission ? { permission } : {}),
     })
 
-    if (this.options.defaultModel) {
-      await childSession.applySelection(this.options.defaultModel).catch(() => {})
+    // Per-delegation model wins over the profile default; an invalid or
+    // unavailable route fails the run instead of silently using another model.
+    const requested = request.agentOptions as { model?: string; reasoningEffort?: string } | undefined
+    const model = requested?.model ?? this.options.defaultModel
+    if (model) {
+      await childSession.applySelection(model, requested?.reasoningEffort).catch(error => {
+        throw new Error(`subagent-antigravity: requested model "${model}" is unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      })
     }
 
     const runId = brandString<SessionId>(`agy-sub-${randomUUID()}`)
@@ -221,6 +239,7 @@ export function registerAntigravitySubagentProviders(params: {
   runtime: SubprocessRuntimeLike
   defaultModel?: string
   getParentSession?: (parentId: string) => SessionLogTarget | undefined
+  resolvePermission?: (parent: unknown) => EffectivePermission | undefined
   onError?: (error: Error, stopReason: SubagentStopReason) => void
 }): () => void {
   const disposers: Array<() => void> = []
@@ -236,6 +255,7 @@ export function registerAntigravitySubagentProviders(params: {
       runtime: params.runtime,
       defaultModel: params.defaultModel,
       getParentSession: params.getParentSession,
+      resolvePermission: params.resolvePermission,
       onError: params.onError,
     }
     return mode === 'continuable'

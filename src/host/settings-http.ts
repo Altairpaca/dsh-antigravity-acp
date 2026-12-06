@@ -9,6 +9,7 @@ import { snapshotConfig, type AntigravityConfig } from './config.ts'
 import { isLocalDeployment } from './deployment.ts'
 import type { McpGatewayRegistry, DshToolsServiceLike } from './mcp-gateway.ts'
 import { buildPromptAppendPreview } from './prompt-append.ts'
+import type { AntigravityModelInfo, DshProviderModels, SubagentModelCatalog } from '../shared/types.ts'
 
 const BASE = '/plugins/antigravity'
 const MAX_BODY_BYTES = 16_384
@@ -26,7 +27,8 @@ interface SettingsHttpParams {
   readonly ctx: Context
   readonly config: AntigravityConfig
   readonly adapter: Pick<AntigravityAdapter,
-    'catalogStatus' | 'refreshCatalog' | 'getSessionModeStatus' | 'getActiveSession' | 'setSessionMode' | 'listAcpSessions' | 'forkAcpSession'>
+    'catalogStatus' | 'refreshCatalog' | 'getSessionModeStatus' | 'getActiveSession' | 'setSessionMode' | 'listAcpSessions' | 'forkAcpSession'
+    | 'getPermissionStatus' | 'setSessionPermissionOverride'>
   readonly gatewayRegistry: McpGatewayRegistry
   readonly onCatalogRefreshed: () => void
 }
@@ -113,9 +115,36 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         sendJson(res, 200, await execute(req, new URL(req.url ?? '/', 'http://dsh.invalid')))
       } catch (error) {
         if (error instanceof HttpError) sendJson(res, error.status, { error: error.code })
-        else sendJson(res, 500, { error: 'AGY_SETTINGS_REQUEST_FAILED' })
+        else if (error instanceof Error && error.message === 'INVALID_PERMISSION_OVERRIDE') {
+          sendJson(res, 400, { error: 'INVALID_PERMISSION_OVERRIDE' })
+        } else sendJson(res, 500, { error: 'AGY_SETTINGS_REQUEST_FAILED' })
       }
     } }))
+  }
+
+  const llmCatalog = async (): Promise<SubagentModelCatalog> => {
+    const llm = lookup.get?.('llm') as {
+      listProviders?(): Array<{ id: string; name: string }>
+      listModels?(provider: string): Promise<Array<{ id: string; name: string }>>
+    } | undefined
+    const agy = params.adapter.catalogStatus().models.map(model => ({ id: model.id, name: model.name })) as AntigravityModelInfo[]
+    const dsh: DshProviderModels[] = []
+    for (const provider of llm?.listProviders?.() ?? []) {
+      if (provider.id === PROVIDER_ID) continue
+      if (typeof llm?.listModels !== 'function') continue
+      try {
+        const models = await llm.listModels(provider.id)
+        if (!models.length) continue
+        dsh.push({
+          provider: provider.id,
+          name: provider.name || provider.id,
+          models: models.map(model => ({ id: model.id, name: model.name || model.id })),
+        })
+      } catch {
+        // One failing provider must not hide the rest of the directory.
+      }
+    }
+    return { agy, dsh }
   }
 
   const toolsFor = (sessionId?: SessionId) => {
@@ -159,6 +188,32 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         if (!findAgySession(params.ctx, sessionId).blank) throw new HttpError(409, 'AGY_DRAFT_REQUIRED')
         await params.adapter.setSessionMode(sessionId, body.mode as AcpMode)
         return { ok: true, ...await sessionMode(sessionId) }
+      },
+    })
+    mount('/session', { GET: (_req, url) => {
+      const sessionId = readSessionId(url.searchParams.get('sessionId'))
+      const agent = params.ctx.agents.get(sessionId)
+      if (!agent) throw new HttpError(404, 'AGY_SESSION_UNAVAILABLE')
+      const { openTurnStartSeq, lastTurn } = params.ctx.agents.turnBoundaryOf(agent.session)
+      const current = agent.model.current()
+      return {
+        sessionId,
+        provider: current?.provider ?? null,
+        model: current?.model ?? null,
+        reasoningEffort: current?.reasoningEffort ?? null,
+        blank: openTurnStartSeq === null && lastTurn === 0,
+        active: params.adapter.getActiveSession(sessionId) !== undefined,
+      }
+    } })
+    mount('/models', { GET: () => llmCatalog() })
+    mount('/permission', {
+      GET: (_req, url) => params.adapter.getPermissionStatus(readSessionId(url.searchParams.get('sessionId'))),
+      POST: async req => {
+        const body = await readJson(req)
+        const sessionId = readSessionId(body.sessionId)
+        findAgySession(params.ctx, sessionId)
+        params.adapter.setSessionPermissionOverride(sessionId, body.override ?? null)
+        return params.adapter.getPermissionStatus(sessionId)
       },
     })
     mount('/mcp-tools', { GET: (_req, url) => {

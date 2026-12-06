@@ -5,11 +5,35 @@
 > **独立演进与版权声明**
 > 本仓库基于 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT 协议）的设计基线重构并独立演进，原上游 MIT 版权声明完整保留于 [LICENSE](./LICENSE)。
 
-## Web 设置与故障恢复
+## 安装
 
-设置侧栏的 **Antigravity ACP** 分为连接与模型、当前会话、子代理、高级与诊断。连接与模型会标注目录来源和刷新时间。推理档位缺失或无法确认时使用 AGY 自身默认值；无法验证的历史目录仅供参考，不会自动选用其他模型或 provider。点击刷新后，DSH 模型选择器同步重新读取目录。
+环境要求：DSH `0.2.2-rc.5+`、Node.js `>=22.19`，以及已安装并完成登录的官方 Antigravity CLI（`agy`，建议 `1.5.25+`）。
 
-切换到一个**尚未发送首条消息且已选择 Antigravity 模型**的会话，才能编辑当前会话的启动模式和 MCP 工具。保存模式仅记录启动意向，不等于 AGY 已确认应用。工具选择不超出当前 profile 的允许范围；若配置禁止写入，草稿不能覆盖它。高级设置使用 DSH 自己的插件配置表单，不修改当前会话的单独设置。
+```sh
+# DSH Web
+dsh plugin --profile web add @altairpaca/dsh-antigravity
+
+# DSH Desktop
+dsh plugin --profile desktop add @altairpaca/dsh-antigravity
+```
+
+安装后在 **设置 → Antigravity ACP** 检查连接与模型，再在**新对话**的模型选择器里选择 Antigravity。npm 包已包含构建产物；本仓库源码安装（Git URL）需要先执行 `npm install && npm run build`。
+
+## Web 设置与生效时机
+
+设置侧栏的 **Antigravity ACP** 分为连接与模型、默认行为、当前会话、子代理、高级与诊断五个分区。**所有 ACP 相关配置都在这里显式可编辑**，不依赖当前对话是否选中了 Antigravity 模型。
+
+每个字段都标注真实生效边界：
+
+- **下个 AGY 对话生效**：进程/启动参数、启动模式、附加目录、MCP 网关、提示词附加、沙箱与免确认等。保存不会杀掉已启动的对话，旧对话保持原参数直到自然结束。
+- **下轮对话生效**：工具进度展示、超时、上下文窗口、会话池、DSH 团队消息转发、当前会话的 ACP 模式覆盖等。
+- **下次刷新目录生效**：模型发现工作区。
+
+**权限同步**：默认跟随当前对话的 DSH 权限预设——`danger-full-access` 关闭 AGY 沙箱且 `approval never` 视为允许；`workspace-write` 保持 AGY 沙箱；`read-only` 以 ACP `plan` 模式启动。`approval ask` 时每个 ACP 工具请求都转交 DSH 审批。也可以切到手动覆盖，或在某个 Antigravity 对话的「当前会话」页做仅本对话的覆盖：审批与模式下轮生效，沙箱/免确认需要新对话（界面会显示 drift 警告）。
+
+**子代理模型复选**：DSH → AGY 的可用模型用 AGY 模型复选框选择，模型侧的 `subagent_antigravity` 工具只接受已勾选模型；AGY → DSH 桥接用按 provider 分组的 DSH 模型复选框选择，勾选的路由才暴露给 AGY。两项都对新启动的对话/派发生效，已保存但暂时离线的模型会保留显示，不会静默删除。
+
+切换到一个**尚未发送首条消息且已选择 Antigravity 模型**的会话，才能编辑当前会话的启动模式和 MCP 工具。保存模式仅记录启动意向，不等于 AGY 已确认应用。工具选择不超出当前 profile 的允许范围；若配置禁止写入，草稿不能覆盖它。
 
 ## 核心特性
 

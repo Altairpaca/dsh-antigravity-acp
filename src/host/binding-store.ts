@@ -38,7 +38,9 @@ interface StorageDomainServiceLike {
   open(spec: {
     name: string
     version: number
-    tables: Record<string, { schema: z.ZodTypeAny }>
+    // DSH's domain spec validates through `valueSchema` (its `domainTable`
+    // helper); a bare `{ schema }` makes every stored record fail to load.
+    tables: Record<string, { readonly valueSchema: z.ZodTypeAny }>
   }): Promise<StorageDomainHandle>
 }
 
@@ -65,7 +67,9 @@ export class BindingStore implements BindingStoreLike {
       name: 'antigravity',
       version: 2,
       tables: {
-        bindings: { schema: bindingSchema },
+        // DSH's domain spec validates through `valueSchema` (domainTable);
+        // passing a bare `{ schema }` makes every stored record fail to load.
+        bindings: { valueSchema: bindingSchema },
       },
     })
     return new BindingStore(handle, handle.table<SessionBinding>('bindings'))

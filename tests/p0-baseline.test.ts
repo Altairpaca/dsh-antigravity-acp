@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { AcpProcess, acpArguments, buildAntigravitySessionMeta } from '../src/host/acp-process.ts'
-import { MemoryBindingStore } from '../src/host/binding-store.ts'
+import { BindingStore, MemoryBindingStore } from '../src/host/binding-store.ts'
 import {
   DEFAULT_CONFIG,
   parseSubagentRoleRoutes,
@@ -64,6 +65,50 @@ describe('P0: Baseline scaffold, config, ID tracking, and mock ACP server', () =
         additionalDirectories: ['/tmp/extra'],
       },
     })
+  })
+
+
+
+  it('keeps the ACP client version in sync with package.json for npm publishing', async () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+    const source = readFileSync(new URL('../src/host/acp-process.ts', import.meta.url), 'utf8')
+    const match = source.match(/const PACKAGE_VERSION = '([^']+)'/)
+    assert.ok(match, 'PACKAGE_VERSION must be declared')
+    assert.equal(match![1], pkg.version, 'update PACKAGE_VERSION when bumping the package version')
+  })
+
+  it('opens the DSH storage domain with valueSchema so stored bindings load', async () => {
+    const record = {
+      agySessionId: 'agy_sess_1',
+      cwd: '/repo',
+      forwardedMessageIds: ['id:m1'],
+      mode: 'plan',
+      title: 'Session: loaded',
+    }
+    let opened: any
+    const storageDomain = {
+      async open(spec: any) {
+        opened = spec
+        return {
+          table: () => ({
+            async get(key: string) { return key === 'sess-1' ? { ...record } : undefined },
+            async put() {},
+            async delete() {},
+          }),
+          async close() {},
+        }
+      },
+    }
+    const store = await BindingStore.open({ get: (key: string) => (key === 'storageDomain' ? storageDomain : undefined) })
+    try {
+      assert.equal(opened.name, 'antigravity')
+      assert.equal(opened.version, 2)
+      assert.equal(typeof opened.tables.bindings.valueSchema.parse, 'function', 'the domain table must expose valueSchema.parse')
+      const loaded = await store.get('sess-1')
+      assert.deepEqual(loaded, record)
+    } finally {
+      await store.close()
+    }
   })
 
   it('tracks forwarded messages by messageId set instead of fragile forwardedUserCount', async () => {

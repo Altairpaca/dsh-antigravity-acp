@@ -10,6 +10,7 @@ import {
   type DshToolsServiceLike,
 } from './mcp-gateway.ts'
 import { installModelFamilyGuard } from './model-family-guard.ts'
+import { readDshPermission, resolveEffectivePermission } from './permission.ts'
 import type { SessionBridgeLike } from './native-session.ts'
 import { buildPromptAppendPreview } from './prompt-append.ts'
 import { SlashCommandBridge, type CommandRuntimeLike } from './slash-commands.ts'
@@ -17,6 +18,7 @@ import { registerPluginHttpRoutes } from './settings-http.ts'
 import { installSteerRouter } from './steer-router.ts'
 import { openSubagentMcpBridge } from './subagent/mcp-bridge.ts'
 import { registerAntigravitySubagentProviders, type SubagentRegistryLike } from './subagent/provider.ts'
+import { registerAntigravitySubagentTool, type SubagentStarterLike, type ToolRegistryLike } from './subagent/tool.ts'
 
 export const name = PLUGIN_NAME
 export const inject = [
@@ -114,20 +116,55 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
       getActiveSession: id => adapter.getActiveSession(id),
       recordForwardedMessage: (id, key, sig) => adapter.recordForwardedMessage(id, key, sig),
       store,
+      forwardAgentMessages: () => snapshotConfig(config).forwardAgentMessages,
     })
 
     let disposeSubagents: (() => void) | undefined
-    const subagentsService = (ctx as unknown as { get?(s: string): unknown }).get?.('subagents') as
-      | SubagentRegistryLike
-      | undefined
-    if (subagentsService && config.subagentProviderEnabled) {
+    let disposeSubagentTool: (() => void) | undefined
+    let subagentSignature = ''
+    const configureSubagents = () => {
+      const snap = snapshotConfig(config)
+      const signature = JSON.stringify({
+        enabled: snap.subagentProviderEnabled,
+        mode: snap.subagentDefaultMode,
+        models: snap.subagentModels,
+      })
+      if (signature === subagentSignature) return
+      subagentSignature = signature
+      disposeSubagentTool?.()
+      disposeSubagentTool = undefined
+      disposeSubagents?.()
+      disposeSubagents = undefined
+      if (!snap.subagentProviderEnabled) return
+      const subagentsService = (ctx as unknown as { get?(s: string): unknown }).get?.('subagents') as
+        | SubagentRegistryLike
+        | undefined
+      if (!subagentsService) return
       disposeSubagents = registerAntigravitySubagentProviders({
         subagents: subagentsService,
-        config: snapshotConfig(config),
+        config: snap,
         runtime: (ctx as unknown as AdapterContextLike).subprocess,
+        defaultModel: snap.subagentModels[0] ?? adapter.catalogStatus().defaultModel?.id,
         getParentSession: id => (ctx as unknown as AdapterContextLike).agents.get(id)?.session,
+        resolvePermission: parent => {
+          const session = (parent as { session?: unknown } | undefined)?.session
+          if (!session) return undefined
+          return resolveEffectivePermission(snapshotConfig(config), readDshPermission(ctx as unknown as { get?(s: string): unknown }, session))
+        },
       })
+      const toolsService = (ctx as unknown as { get?(s: string): unknown }).get?.('tools') as
+        | ToolRegistryLike
+        | undefined
+      if (toolsService) {
+        disposeSubagentTool = registerAntigravitySubagentTool({
+          tools: toolsService,
+          subagents: subagentsService as unknown as SubagentStarterLike,
+          config,
+          oneShotProvider: snap.subagentDefaultMode === 'one-shot' ? PROVIDER_ID : `${PROVIDER_ID}-oneshot`,
+        })
+      }
     }
+    configureSubagents()
 
     ctx.inject(['webServer', 'connection'], routeCtx => {
       routeCtx.effect(() => registerPluginHttpRoutes({
@@ -137,6 +174,7 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     })
 
     ;(ctx as unknown as { on(e: string, cb: () => void): void }).on('loader/volatile-update', () => {
+      configureSubagents()
       const { replaceModels } = adapter.syncConfig()
       if (replaceModels) {
         registration.replace([PROVIDER_ID])
@@ -144,6 +182,7 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     })
 
     ;(ctx as unknown as { effect(fn: () => () => void): void }).effect(() => () => {
+      disposeSubagentTool?.()
       disposeSubagents?.()
       disposeSteer()
       disposeGuard()

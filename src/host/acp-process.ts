@@ -6,7 +6,7 @@ import type { AntigravityConfig } from './config.ts'
 import { AntigravityError } from './errors.ts'
 import type { AcpConfigOption, AcpPromptBlock } from './model-utils.ts'
 
-const PACKAGE_VERSION = '0.1.0'
+const PACKAGE_VERSION = '0.2.0'
 const MAX_STDERR_BYTES = 16 * 1024
 
 export interface SubprocessLike {
@@ -102,16 +102,23 @@ export interface AcpStartOptions {
   readonly onPermission: (params: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>
   readonly onElicitation?: (params: AcpElicitationRequest) => Promise<AcpElicitationResponse> | AcpElicitationResponse
   readonly onExit: () => void
+  /** Resolved permission plan; takes precedence over the legacy sandbox/autoApprove fields. */
+  readonly permission?: { readonly sandbox: boolean; readonly autoApproveTools: boolean }
 }
 
 /**
  * Build CLI arguments for the unmodified official `agy acp` subprocess.
  * Compliance: never passes system-prompt override flags or strips native agy tools.
  */
-export function acpArguments(config: Pick<AntigravityConfig, 'sandbox' | 'autoApproveTools'>): string[] {
+export function acpArguments(
+  config: Pick<AntigravityConfig, 'sandbox' | 'autoApproveTools'>,
+  permission?: { readonly sandbox: boolean; readonly autoApproveTools: boolean },
+): string[] {
+  const sandbox = permission?.sandbox ?? config.sandbox
+  const autoApprove = permission?.autoApproveTools ?? config.autoApproveTools
   const args = ['acp']
-  if (config.sandbox) args.push('--sandbox')
-  if (config.autoApproveTools) args.push('--dangerously-skip-permissions')
+  if (sandbox) args.push('--sandbox')
+  if (autoApprove) args.push('--dangerously-skip-permissions')
   return args
 }
 
@@ -192,7 +199,7 @@ export class AcpProcess {
     // The subprocess service may not support cancellation while resolving PATH.
     // Do not launch a child if the owner cancelled (or timed out) in the meantime.
     options.signal?.throwIfAborted()
-    const args = acpArguments(options.config)
+    const args = acpArguments(options.config, options.permission)
     const child = options.runtime.spawn({
       argv: [executable, ...args],
       cwd: options.cwd,
