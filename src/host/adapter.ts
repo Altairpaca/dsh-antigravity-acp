@@ -44,6 +44,7 @@ import {
 import type { SessionLogTarget } from './event-mapper.ts'
 import { ModelCatalog, readCatalog, type CatalogSnapshot, type CatalogStatus } from './model-catalog.ts'
 import {
+  agentMessagePrompt,
   analyzePendingMessages,
   buildPromptBlocks,
   hasActiveImages,
@@ -814,7 +815,9 @@ export class AntigravityAdapter extends LlmAdapter {
       forwardedSet.add(liveKey)
     }
 
-    const analysis = analyzePendingMessages(messages, forwardedSet)
+    const analysis = analyzePendingMessages(messages, forwardedSet, {
+      forwardAgentMessages: config.forwardAgentMessages,
+    })
     if (analysis.pendingHuman.length === 0) {
       if (analysis.hasUnforwardedHostContext) {
         // Pure host context injection without human input: stop cleanly without prompting agy
@@ -827,7 +830,7 @@ export class AntigravityAdapter extends LlmAdapter {
       )
     }
 
-    const pendingHumanMessages = analysis.pendingHuman.map(entry => entry.message)
+    const pendingHumanMessages = analysis.pendingHuman.map(entry => agentMessagePrompt(entry.message))
     const pendingKeys = analysis.pendingHuman.map(entry => entry.key)
 
     if (this.activePrompts.has(sessionId)) {

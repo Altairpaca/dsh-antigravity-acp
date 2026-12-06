@@ -166,6 +166,28 @@ export function isHumanMessage(message: DshMessageLike | undefined): boolean {
   return kind === undefined || kind === 'user'
 }
 
+/** DSH agent/team message that may be forwarded when the profile opts in. */
+export function isAgentMessage(message: DshMessageLike | undefined): boolean {
+  return !!message && message.role === 'user' && message.source?.kind === 'agent-message'
+}
+
+/** Human steer or opt-in DSH agent message. */
+export function isForwardableMessage(message: DshMessageLike | undefined, forwardAgentMessages = false): boolean {
+  return isHumanMessage(message) || (forwardAgentMessages && isAgentMessage(message))
+}
+
+/** Prefix that keeps the AGY-facing text honest about the sender. */
+export function agentMessagePrompt(message: DshMessageLike): DshMessageLike {
+  if (!isAgentMessage(message)) return message
+  const source = message.source as { kind?: string; name?: string; senderName?: string } | undefined
+  const from = source?.senderName || source?.name
+  const prefix = from ? `[DSH agent message from ${from}]` : '[DSH agent message]'
+  const content = typeof message.content === 'string'
+    ? `${prefix}\n${message.content}`
+    : [{ type: 'text', text: prefix }, ...message.content]
+  return { ...message, content }
+}
+
 export function messageBlocks(message: DshMessageLike): readonly DshContentBlockLike[] {
   if (typeof message.content === 'string') {
     return [{ type: 'text', text: message.content }]
@@ -210,13 +232,15 @@ export interface PendingMessagesAnalysis {
 export function analyzePendingMessages(
   messages: readonly DshMessageLike[],
   forwardedIds: ReadonlySet<string>,
+  options?: { readonly forwardAgentMessages?: boolean },
 ): PendingMessagesAnalysis {
   const allHuman: { message: DshMessageLike; key: string; ordinal: number }[] = []
   let lastForwardedIdx = -1
+  const forwardAgentMessages = options?.forwardAgentMessages === true
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!
-    if (isHumanMessage(msg)) {
+    if (isForwardableMessage(msg, forwardAgentMessages)) {
       const ordinal = allHuman.length
       const key = messageStableId(msg, ordinal)
       allHuman.push({ message: msg, key, ordinal })
@@ -231,7 +255,7 @@ export function analyzePendingMessages(
   if (pendingHuman.length === 0) {
     for (let i = lastForwardedIdx + 1; i < messages.length; i++) {
       const msg = messages[i]!
-      if (msg.role === 'user' && !isHumanMessage(msg)) {
+      if (msg.role === 'user' && !isForwardableMessage(msg, forwardAgentMessages)) {
         hasUnforwardedHostContext = true
         break
       }

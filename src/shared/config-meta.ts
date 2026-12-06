@@ -57,6 +57,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   { key: 'bridgeAllowedRoutes', kind: 'route-list', group: 'subagents', effect: 'next-conversation', hint: 'bridgeAllowedRoutesHint' },
   { key: 'subagentRoute', kind: 'text', group: 'subagents', effect: 'next-conversation', label: 'legacySubagentRoute', hint: 'legacySubagentRouteHint', advanced: true },
   { key: 'subagentRoleRoutes', kind: 'role-map', group: 'subagents', effect: 'next-conversation', advanced: true },
+  { key: 'forwardAgentMessages', kind: 'checkbox', group: 'subagents', effect: 'next-turn', hint: 'forwardAgentMessagesHint' },
 
   // 高级与诊断
   { key: 'requestTimeoutMs', kind: 'number', group: 'advanced', effect: 'next-turn' },

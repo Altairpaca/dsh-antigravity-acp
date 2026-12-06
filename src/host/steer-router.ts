@@ -1,7 +1,8 @@
 import type { BindingStoreLike } from './binding-store.ts'
 import {
+  agentMessagePrompt,
   buildPromptBlocks,
-  isHumanMessage,
+  isForwardableMessage,
   messageSignature,
   messageStableId,
   type AttachmentsServiceLike,
@@ -34,6 +35,8 @@ export interface SteerRouterDeps {
   readonly getActiveSession: (sessionId: string) => NativeAcpSession | undefined
   readonly recordForwardedMessage: (sessionId: string, messageKey: string, signature: string) => void
   readonly store: BindingStoreLike
+  /** Forward DSH agent/team messages as plain user prompts (opt-in profile setting). */
+  readonly forwardAgentMessages?: boolean | (() => boolean)
 }
 
 /**
@@ -60,7 +63,10 @@ export function installSteerRouter(deps: SteerRouterDeps): () => void {
         (payload: { agent?: SteerAgentLike; message?: DshMessageLike }) => {
           const targetAgent = payload?.agent ?? agent
           const message = payload?.message
-          if (!message || !isHumanMessage(message)) return
+          const forwardAgent = typeof deps.forwardAgentMessages === 'function'
+            ? deps.forwardAgentMessages()
+            : deps.forwardAgentMessages === true
+          if (!message || !isForwardableMessage(message, forwardAgent)) return
 
           const activeSession = deps.getActiveSession(targetAgent.id)
           if (!activeSession || !activeSession.isPromptActive) return
@@ -75,7 +81,7 @@ export function installSteerRouter(deps: SteerRouterDeps): () => void {
           targetAgent.session.append('user/message', message, { surfaceOp: 'append' })
 
           // 3) Compute & synchronously advance the forwarded messageId watermark
-          const existingCount = targetAgent.session.deriveMessages?.().filter(isHumanMessage).length ?? 0
+          const existingCount = targetAgent.session.deriveMessages?.().filter(m => isForwardableMessage(m, forwardAgent)).length ?? 0
           const messageKey = messageStableId(message, Math.max(0, existingCount - 1))
           const signature = messageSignature(message)
           deps.recordForwardedMessage(targetAgent.id, messageKey, signature)
@@ -91,7 +97,7 @@ export function installSteerRouter(deps: SteerRouterDeps): () => void {
 
           // 4) Build ACP blocks and dispatch concurrent session/prompt (Prompt B)
           const attachments = deps.ctx.get?.('attachments') as AttachmentsServiceLike | undefined
-          void buildPromptBlocks([message], {
+          void buildPromptBlocks([agentMessagePrompt(message)], {
             attachments,
             supportsEmbeddedContext: activeSession.promptCapabilities.embeddedContext,
           })

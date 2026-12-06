@@ -20,6 +20,8 @@ export interface AntigravityConfig {
   allowNonLocalhost: boolean
   generateTitle: boolean
   showToolUpdates: boolean
+  /** Forward DSH agent/team messages into the AGY conversation as user prompts. */
+  forwardAgentMessages: boolean
   defaultMode: AcpMode
   /** Follow the current DSH conversation's sandbox/approval knobs. */
   permissionFollowDsh: boolean
@@ -52,6 +54,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   allowNonLocalhost: false,
   generateTitle: false,
   showToolUpdates: true,
+  forwardAgentMessages: false,
   defaultMode: 'default',
   permissionFollowDsh: true,
   permissionOverrideApproval: 'dsh',
@@ -82,6 +85,7 @@ export const Config = z.object({
   allowNonLocalhost: z.boolean().default(DEFAULT_CONFIG.allowNonLocalhost).volatile(),
   generateTitle: z.boolean().default(DEFAULT_CONFIG.generateTitle).volatile(),
   showToolUpdates: z.boolean().default(DEFAULT_CONFIG.showToolUpdates).volatile(),
+  forwardAgentMessages: z.boolean().default(DEFAULT_CONFIG.forwardAgentMessages).volatile(),
   defaultMode: z.union([...ACP_MODES]).default(DEFAULT_CONFIG.defaultMode).volatile(),
   permissionFollowDsh: z.boolean().default(DEFAULT_CONFIG.permissionFollowDsh).volatile(),
   permissionOverrideApproval: z.union(['dsh', 'allow', 'deny']).default(DEFAULT_CONFIG.permissionOverrideApproval).volatile(),
@@ -210,6 +214,7 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     allowNonLocalhost: config.allowNonLocalhost ?? DEFAULT_CONFIG.allowNonLocalhost,
     generateTitle: config.generateTitle ?? DEFAULT_CONFIG.generateTitle,
     showToolUpdates: config.showToolUpdates ?? DEFAULT_CONFIG.showToolUpdates,
+    forwardAgentMessages: config.forwardAgentMessages ?? DEFAULT_CONFIG.forwardAgentMessages,
     defaultMode: ACP_MODES.includes(config.defaultMode as AcpMode)
       ? (config.defaultMode as AcpMode)
       : DEFAULT_CONFIG.defaultMode,

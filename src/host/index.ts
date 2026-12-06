@@ -115,6 +115,7 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
       getActiveSession: id => adapter.getActiveSession(id),
       recordForwardedMessage: (id, key, sig) => adapter.recordForwardedMessage(id, key, sig),
       store,
+      forwardAgentMessages: () => snapshotConfig(config).forwardAgentMessages,
     })
 
     let disposeSubagents: (() => void) | undefined
