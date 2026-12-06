@@ -93,8 +93,14 @@ export class AntigravityOneShotSubagentProvider implements SubagentProvider {
       cwd,
     })
 
-    if (this.options.defaultModel) {
-      await childSession.applySelection(this.options.defaultModel).catch(() => {})
+    // Per-delegation model wins over the profile default; an invalid or
+    // unavailable route fails the run instead of silently using another model.
+    const requested = request.agentOptions as { model?: string; reasoningEffort?: string } | undefined
+    const model = requested?.model ?? this.options.defaultModel
+    if (model) {
+      await childSession.applySelection(model, requested?.reasoningEffort).catch(error => {
+        throw new Error(`subagent-antigravity: requested model "${model}" is unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      })
     }
 
     const runId = brandString<SessionId>(`agy-sub-${randomUUID()}`)

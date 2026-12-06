@@ -145,3 +145,66 @@ declare module '@deepseek-ai/dsh-session' {
     'plugin:antigravity/command': AntigravityCommandRecord
   }
 }
+
+/** DSH-owned permission knobs sampled from the current conversation. */
+export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+export type ApprovalPolicy = 'ask' | 'never'
+export type PermissionApproval = 'dsh' | 'allow' | 'deny'
+
+export interface DshPermissionSnapshot {
+  readonly available: boolean
+  readonly preset: string | null
+  readonly sandbox: SandboxMode | null
+  readonly approval: ApprovalPolicy | null
+}
+
+/** One resolved permission plan for an AGY conversation. */
+export interface EffectivePermission {
+  readonly source: 'dsh' | 'manual'
+  /** Whether the agy process receives `--sandbox`. */
+  readonly sandbox: boolean
+  /** Whether ACP tool requests are answered without asking (and `--dangerously-skip-permissions`). */
+  readonly autoApproveTools: boolean
+  /** How ACP `session/request_permission` is answered. */
+  readonly approval: PermissionApproval
+  /** ACP mode the conversation starts in. */
+  readonly mode: AcpMode
+  readonly reasons: readonly string[]
+}
+
+/** Per-conversation override selected inside an Antigravity conversation. */
+export interface SessionPermissionOverride {
+  readonly sandbox?: boolean
+  readonly autoApproveTools?: boolean
+  readonly approval?: PermissionApproval
+  readonly mode?: AcpMode
+}
+
+export interface PermissionStatus {
+  readonly sessionId: string
+  readonly dsh: DshPermissionSnapshot
+  readonly effective: EffectivePermission
+  /** Launch flags of the process currently backing the conversation, when any. */
+  readonly live: { readonly sandbox: boolean; readonly autoApproveTools: boolean } | null
+  readonly override: SessionPermissionOverride | null
+  /** True when the live process flags no longer match the resolved plan. */
+  readonly stale: boolean
+  readonly running: boolean
+}
+
+export interface AntigravityModelInfo {
+  readonly id: string
+  readonly name: string
+}
+
+export interface DshProviderModels {
+  readonly provider: string
+  readonly name: string
+  readonly models: readonly AntigravityModelInfo[]
+}
+
+/** Model directories used by the subagent checkbox editors. */
+export interface SubagentModelCatalog {
+  readonly agy: readonly AntigravityModelInfo[]
+  readonly dsh: readonly DshProviderModels[]
+}

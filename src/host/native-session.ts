@@ -6,7 +6,7 @@ import {
   SILENT_NATIVE_COMMANDS,
   type AcpMode,
 } from '../shared/constants.ts'
-import type { AcpAvailableCommand, AcpUsageSnapshot } from '../shared/types.ts'
+import type { AcpAvailableCommand, AcpUsageSnapshot, EffectivePermission } from '../shared/types.ts'
 import {
   AcpProcess,
   type AcpElicitationRequest,
@@ -72,6 +72,10 @@ export interface NativeSessionStartOptions {
   readonly onSessionInfoUpdate?: (info: { title?: string }) => void
   readonly onAvailableCommandsUpdate?: (commands: readonly AcpAvailableCommand[]) => void
   readonly onModeUpdate?: (mode: AcpMode) => void
+  /** Resolved permission plan sampled when this conversation starts. */
+  readonly permission?: EffectivePermission
+  /** Re-read the live plan before each ACP permission request (preset switches apply next turn). */
+  readonly resolvePermission?: () => EffectivePermission
 }
 
 interface ConfirmedSelection {
@@ -154,6 +158,9 @@ export class NativeAcpSession {
   private readonly onSessionInfoUpdate: NativeSessionStartOptions['onSessionInfoUpdate']
   private readonly onAvailableCommandsUpdate: NativeSessionStartOptions['onAvailableCommandsUpdate']
   private readonly onModeUpdate: NativeSessionStartOptions['onModeUpdate']
+  /** Launch-time permission plan; exposed for settings status. */
+  readonly launchPermission: EffectivePermission | undefined
+  private readonly resolvePermission: (() => EffectivePermission) | undefined
 
   private activeTurn: PromptTurnState | undefined
   private permissionDenied = false
@@ -189,6 +196,8 @@ export class NativeAcpSession {
     this.onSessionInfoUpdate = params.options.onSessionInfoUpdate
     this.onAvailableCommandsUpdate = params.options.onAvailableCommandsUpdate
     this.onModeUpdate = params.options.onModeUpdate
+    this.launchPermission = params.options.permission
+    this.resolvePermission = params.options.resolvePermission
   }
 
   get isPromptActive(): boolean {
@@ -226,6 +235,7 @@ export class NativeAcpSession {
           }
         },
         onPermission: params => (session ? session.onPermission(params) : CANCELLED_PERMISSION),
+        ...(options.permission ? { permission: options.permission } : {}),
         onElicitation: params => (session ? session.onElicitation(params) : { action: 'decline' }),
         onExit: () => {
           if (session) {
@@ -275,9 +285,10 @@ export class NativeAcpSession {
       }
       earlyUpdates.length = 0
 
-      if (!options.discoveryOnly && options.config.defaultMode !== 'default'
-        && options.config.defaultMode !== session.confirmedMode) {
-        await session.setMode(options.config.defaultMode).catch(() => {})
+      const startupMode = options.permission?.mode ?? options.config.defaultMode
+      if (!options.discoveryOnly && startupMode !== 'default'
+        && startupMode !== session.confirmedMode) {
+        await session.setMode(startupMode).catch(() => {})
       }
       options.signal?.throwIfAborted()
       return session
@@ -371,6 +382,23 @@ export class NativeAcpSession {
     const options = Array.isArray(request.options)
       ? (request.options as Array<{ optionId: string; kind?: string; name?: string }>)
       : []
+
+    const plan = this.resolvePermission?.() ?? this.launchPermission
+    const decision = plan ? (plan.autoApproveTools ? 'allow' : plan.approval) : 'dsh'
+
+    if (decision === 'allow' || decision === 'deny') {
+      const desired = decision === 'allow'
+        ? (plan?.autoApproveTools && options.some(o => o.kind === 'allow_always') ? 'allow_always' : 'allow_once')
+        : 'reject_once'
+      const chosen = options.find(o => o.kind === desired)
+      if (chosen) return { outcome: { outcome: 'selected', optionId: chosen.optionId } }
+      if (decision === 'deny') {
+        this.permissionDenied = true
+        const reject = options.find(o => o.kind === 'reject_once') ?? options.find(o => o.kind === 'reject_always')
+        return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : CANCELLED_PERMISSION
+      }
+      return CANCELLED_PERMISSION
+    }
 
     try {
       const inputSummary = toolCall.rawInput !== undefined

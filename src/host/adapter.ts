@@ -18,7 +18,14 @@ import {
   PROVIDER_ID,
   type AcpMode,
 } from '../shared/constants.ts'
-import type { AcpAvailableCommand, AcpUsageSnapshot, SessionBinding } from '../shared/types.ts'
+import type {
+  AcpAvailableCommand,
+  AcpUsageSnapshot,
+  EffectivePermission,
+  PermissionStatus,
+  SessionBinding,
+  SessionPermissionOverride,
+} from '../shared/types.ts'
 import type { AcpNewSessionOptions, SubprocessRuntimeLike } from './acp-process.ts'
 import type { BindingStoreLike } from './binding-store.ts'
 import {
@@ -28,6 +35,12 @@ import {
 } from './config.ts'
 import { isLocalDeployment } from './deployment.ts'
 import { AntigravityError, createLlmError } from './errors.ts'
+import {
+  permissionLaunchFlags,
+  readDshPermission,
+  resolveEffectivePermission,
+  sanitizeSessionOverride,
+} from './permission.ts'
 import type { SessionLogTarget } from './event-mapper.ts'
 import { ModelCatalog, readCatalog, type CatalogSnapshot, type CatalogStatus } from './model-catalog.ts'
 import {
@@ -154,6 +167,9 @@ export class AntigravityAdapter extends LlmAdapter {
   private readonly liveContextWindows = new Map<string, number>()
   private readonly sessionModes = new Map<string, AcpMode>()
   private readonly sessionAdditionalDirs = new Map<string, string[]>()
+  private readonly sessionPermissionOverrides = new Map<string, SessionPermissionOverride>()
+  private readonly optionSessionIdleTtlMs: number | undefined
+  private readonly optionMaxCachedSessions: number | undefined
 
   private readonly catalog = new ModelCatalog()
   private configGeneration = 0
@@ -176,6 +192,8 @@ export class AntigravityAdapter extends LlmAdapter {
     this.lastConfig = snapshotConfig(config)
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
     this.maxCachedSessions = options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS
+    this.optionSessionIdleTtlMs = options.sessionIdleTtlMs
+    this.optionMaxCachedSessions = options.maxCachedSessions
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -225,6 +243,47 @@ export class AntigravityAdapter extends LlmAdapter {
     this.sessionModes.set(sessionId, mode)
     const live = this.getActiveSession(sessionId)
     if (live) await live.setMode(mode)
+  }
+
+  /** Current override selected inside one Antigravity conversation. */
+  getSessionPermissionOverride(sessionId: string): SessionPermissionOverride | null {
+    return this.sessionPermissionOverrides.get(sessionId) ?? null
+  }
+
+  /** Replace (or clear) the per-conversation permission override. */
+  setSessionPermissionOverride(sessionId: string, value: unknown): SessionPermissionOverride | null {
+    const override = sanitizeSessionOverride(value)
+    if (override) this.sessionPermissionOverrides.set(sessionId, override)
+    else this.sessionPermissionOverrides.delete(sessionId)
+    return override
+  }
+
+  private effectivePermissionFor(sessionId: string, agent?: AdapterAgentLike): EffectivePermission {
+    const dsh = readDshPermission(this.ctx, agent?.session)
+    return resolveEffectivePermission(
+      snapshotConfig(this.config),
+      dsh,
+      this.sessionPermissionOverrides.get(sessionId),
+    )
+  }
+
+  /** Resolved DSH-vs-override permission plan plus live-process drift for one conversation. */
+  getPermissionStatus(sessionId: string): PermissionStatus {
+    const agent = this.ctx.agents.get(sessionId)
+    const dsh = readDshPermission(this.ctx, agent?.session)
+    const effective = this.effectivePermissionFor(sessionId, agent)
+    const live = this.getActiveSession(sessionId)
+    const launchFlags = live?.launchPermission ? permissionLaunchFlags(live.launchPermission) : null
+    const expected = permissionLaunchFlags(effective)
+    return {
+      sessionId,
+      dsh,
+      effective,
+      live: launchFlags,
+      override: this.sessionPermissionOverrides.get(sessionId) ?? null,
+      stale: launchFlags !== null && (launchFlags.sandbox !== expected.sandbox || launchFlags.autoApproveTools !== expected.autoApproveTools),
+      running: live !== undefined,
+    }
   }
 
   async listAcpSessions(cwd?: string): Promise<readonly { sessionId: string; cwd?: string; title?: string; updatedAt?: string }[]> {
@@ -359,7 +418,8 @@ export class AntigravityAdapter extends LlmAdapter {
 
   private scheduleIdleEviction(sessionId: string, session: NativeAcpSession): void {
     this.clearIdleTimer(sessionId)
-    if (this.disposed || !(this.sessionIdleTtlMs > 0 && Number.isFinite(this.sessionIdleTtlMs))) return
+    const ttl = this.optionSessionIdleTtlMs ?? snapshotConfig(this.config).sessionIdleTtlMs
+    if (this.disposed || !(ttl > 0 && Number.isFinite(ttl))) return
     const timer = setTimeout(() => {
       this.idleTimers.delete(sessionId)
       if ((this.activePrompts.get(sessionId) ?? 0) > 0) return
@@ -367,17 +427,18 @@ export class AntigravityAdapter extends LlmAdapter {
         this.sessions.delete(sessionId)
         this.retireSessions([session])
       }
-    }, this.sessionIdleTtlMs)
+    }, ttl)
     timer.unref?.()
     this.idleTimers.set(sessionId, timer)
   }
 
   private evictExcessSessions(protectedSessionId: string): void {
-    if (!(this.maxCachedSessions >= 0) || !Number.isFinite(this.maxCachedSessions)) return
-    while (this.sessions.size > this.maxCachedSessions) {
+    const max = this.optionMaxCachedSessions ?? snapshotConfig(this.config).maxCachedSessions
+    if (!(max >= 0) || !Number.isFinite(max)) return
+    while (this.sessions.size > max) {
       let evicted = false
       for (const [candidateId, candidateSession] of this.sessions) {
-        if (candidateId === protectedSessionId && this.maxCachedSessions > 0) continue
+        if (candidateId === protectedSessionId && max > 0) continue
         if ((this.activePrompts.get(candidateId) ?? 0) > 0) continue
         this.clearIdleTimer(candidateId)
         this.sessions.delete(candidateId)
@@ -405,11 +466,13 @@ export class AntigravityAdapter extends LlmAdapter {
     const resetCatalog = restartAll || discoveryChanged
 
     if (resetCatalog) this.catalog.reset()
-    if (restartAll || restartBridge) {
-      this.retireAllSessions()
-    } else {
-      for (const session of this.sessions.values()) session.config = next
-    }
+    // New values apply to conversations started after this change. Existing
+    // conversations keep their launched process/bridges so saving settings can
+    // never interrupt a running AGY turn; per-turn fields below are copied so
+    // the next turn already sees them.
+    void restartAll
+    void restartBridge
+    for (const session of this.sessions.values()) session.config = next
     return {
       changed: true,
       replaceModels: resetCatalog || next.contextWindow !== prev.contextWindow,
@@ -802,6 +865,7 @@ export class AntigravityAdapter extends LlmAdapter {
           ...(uniqueDirs.length > 0 ? { additionalDirectories: uniqueDirs } : {}),
         }
 
+        const permission = this.effectivePermissionFor(sessionId, agent)
         try {
           session = await NativeAcpSession.start({
             runtime: this.ctx.subprocess,
@@ -809,6 +873,8 @@ export class AntigravityAdapter extends LlmAdapter {
             agent,
             approval: this.ctx.get?.('approval') as ApprovalServiceLike | undefined,
             userQuestions: this.ctx.get?.('userQuestions') as UserQuestionsServiceLike | undefined,
+            permission,
+            resolvePermission: () => this.effectivePermissionFor(sessionId, agent),
             cwd,
             signal: options.signal,
             sessionId: binding?.agySessionId,

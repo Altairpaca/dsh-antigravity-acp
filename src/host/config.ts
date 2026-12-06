@@ -9,7 +9,8 @@ import {
   DEFAULT_STOP_GRACE_MS,
   type AcpMode,
 } from '../shared/constants.ts'
-import type { SubagentRoleRoute } from '../shared/types.ts'
+import { CONFIG_FIELDS } from '../shared/config-meta.ts'
+import type { PermissionApproval, SubagentRoleRoute } from '../shared/types.ts'
 
 export interface AntigravityConfig {
   binaryPath: string
@@ -20,10 +21,18 @@ export interface AntigravityConfig {
   generateTitle: boolean
   showToolUpdates: boolean
   defaultMode: AcpMode
+  /** Follow the current DSH conversation's sandbox/approval knobs. */
+  permissionFollowDsh: boolean
+  /** How ACP permission requests are answered when not following DSH. */
+  permissionOverrideApproval: PermissionApproval
   requestTimeoutMs: number
   stopGraceMs: number
   contextWindow: number
   maxPromptBytes: number
+  sessionIdleTtlMs: number
+  maxCachedSessions: number
+  subagentModels: string[]
+  bridgeAllowedRoutes: string[]
   subagentRoute: string
   subagentRoleRoutes: Record<string, string>
   subagentProviderEnabled: boolean
@@ -44,10 +53,16 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   generateTitle: false,
   showToolUpdates: true,
   defaultMode: 'default',
+  permissionFollowDsh: true,
+  permissionOverrideApproval: 'dsh',
   requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
   stopGraceMs: DEFAULT_STOP_GRACE_MS,
   contextWindow: DEFAULT_CONTEXT_WINDOW,
   maxPromptBytes: DEFAULT_MAX_PROMPT_BYTES,
+  sessionIdleTtlMs: 15 * 60 * 1000,
+  maxCachedSessions: 6,
+  subagentModels: [],
+  bridgeAllowedRoutes: [],
   subagentRoute: '',
   subagentRoleRoutes: {},
   subagentProviderEnabled: true,
@@ -68,10 +83,16 @@ export const Config = z.object({
   generateTitle: z.boolean().default(DEFAULT_CONFIG.generateTitle).volatile(),
   showToolUpdates: z.boolean().default(DEFAULT_CONFIG.showToolUpdates).volatile(),
   defaultMode: z.union([...ACP_MODES]).default(DEFAULT_CONFIG.defaultMode).volatile(),
+  permissionFollowDsh: z.boolean().default(DEFAULT_CONFIG.permissionFollowDsh).volatile(),
+  permissionOverrideApproval: z.union(['dsh', 'allow', 'deny']).default(DEFAULT_CONFIG.permissionOverrideApproval).volatile(),
   requestTimeoutMs: z.natural().default(DEFAULT_CONFIG.requestTimeoutMs).volatile(),
   stopGraceMs: z.natural().default(DEFAULT_CONFIG.stopGraceMs).volatile(),
   contextWindow: z.natural().default(DEFAULT_CONFIG.contextWindow).volatile(),
   maxPromptBytes: z.natural().default(DEFAULT_CONFIG.maxPromptBytes).volatile(),
+  sessionIdleTtlMs: z.natural().default(DEFAULT_CONFIG.sessionIdleTtlMs).volatile(),
+  maxCachedSessions: z.natural().default(DEFAULT_CONFIG.maxCachedSessions).volatile(),
+  subagentModels: z.array(z.string()).default([]).volatile(),
+  bridgeAllowedRoutes: z.array(z.string()).default([]).volatile(),
   subagentRoute: z.string().default(DEFAULT_CONFIG.subagentRoute).volatile(),
   subagentRoleRoutes: z.dict(z.string()).default({}).volatile(),
   subagentProviderEnabled: z.boolean().default(DEFAULT_CONFIG.subagentProviderEnabled).volatile(),
@@ -122,13 +143,27 @@ export function parseSubagentRoute(raw: string | undefined, role = 'default'): S
   return { role, provider, model: rest }
 }
 
+function roleNameFor(route: { provider: string; model: string }, index: number): string {
+  if (index === 0) return 'default'
+  const base = `${route.provider}-${route.model}`.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  return base || `route-${index + 1}`
+}
+
 export function parseSubagentRoleRoutes(
-  config: Pick<AntigravityConfig, 'subagentRoute' | 'subagentRoleRoutes'>,
+  config: Pick<AntigravityConfig, 'subagentRoute' | 'subagentRoleRoutes' | 'bridgeAllowedRoutes'>,
 ): Map<string, SubagentRoleRoute> {
   const map = new Map<string, SubagentRoleRoute>()
   const defaultRoute = parseSubagentRoute(config.subagentRoute, 'default')
   if (defaultRoute) {
     map.set('default', defaultRoute)
+  }
+  const checked = (config.bridgeAllowedRoutes ?? []).map(spec => spec.trim()).filter(Boolean)
+  for (const [index, spec] of checked.entries()) {
+    const parsed = parseSubagentRoute(spec, 'default')
+    if (!parsed) continue
+    let role = roleNameFor(parsed, map.has('default') ? index + 1 : index)
+    if (map.has(role)) role = `${role}-${index + 1}`
+    map.set(role, { ...parsed, role })
   }
   if (config.subagentRoleRoutes) {
     for (const [roleName, spec] of Object.entries(config.subagentRoleRoutes)) {
@@ -178,10 +213,18 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     defaultMode: ACP_MODES.includes(config.defaultMode as AcpMode)
       ? (config.defaultMode as AcpMode)
       : DEFAULT_CONFIG.defaultMode,
+    permissionFollowDsh: config.permissionFollowDsh ?? DEFAULT_CONFIG.permissionFollowDsh,
+    permissionOverrideApproval: config.permissionOverrideApproval === 'allow' || config.permissionOverrideApproval === 'deny'
+      ? config.permissionOverrideApproval
+      : DEFAULT_CONFIG.permissionOverrideApproval,
     requestTimeoutMs: positiveInt(config.requestTimeoutMs, DEFAULT_CONFIG.requestTimeoutMs),
     stopGraceMs: positiveInt(config.stopGraceMs, DEFAULT_CONFIG.stopGraceMs),
     contextWindow: positiveInt(config.contextWindow, DEFAULT_CONFIG.contextWindow),
     maxPromptBytes: positiveInt(config.maxPromptBytes, DEFAULT_CONFIG.maxPromptBytes),
+    sessionIdleTtlMs: nonNegativeInt(config.sessionIdleTtlMs, DEFAULT_CONFIG.sessionIdleTtlMs),
+    maxCachedSessions: nonNegativeInt(config.maxCachedSessions, DEFAULT_CONFIG.maxCachedSessions),
+    subagentModels: [...(config.subagentModels ?? DEFAULT_CONFIG.subagentModels)],
+    bridgeAllowedRoutes: [...(config.bridgeAllowedRoutes ?? DEFAULT_CONFIG.bridgeAllowedRoutes)],
     subagentRoute: (config.subagentRoute ?? DEFAULT_CONFIG.subagentRoute).trim(),
     subagentRoleRoutes: { ...(config.subagentRoleRoutes ?? {}) },
     subagentProviderEnabled: config.subagentProviderEnabled ?? DEFAULT_CONFIG.subagentProviderEnabled,
@@ -196,6 +239,20 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
 
 function positiveInt(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+
+function nonNegativeInt(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fallback
+}
+
+/** Every profile field must have display metadata, and every metadata row a field. */
+export function assertConfigMetaComplete(keys: readonly string[] = Object.keys(DEFAULT_CONFIG)): void {
+  const described = new Set(CONFIG_FIELDS.map(field => field.key))
+  const missing = keys.filter(key => !described.has(key))
+  const extra = [...described].filter(key => !keys.includes(key))
+  if (missing.length || extra.length) {
+    throw new Error(`Antigravity config metadata drift: missing=[${missing.join(',')}] extra=[${extra.join(',')}]`)
+  }
 }
 
 export function resolveDiscoveryWorkspace(config: Pick<AntigravityConfig, 'discoveryWorkspace'>): string {

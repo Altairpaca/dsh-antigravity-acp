@@ -17,6 +17,7 @@ import { registerPluginHttpRoutes } from './settings-http.ts'
 import { installSteerRouter } from './steer-router.ts'
 import { openSubagentMcpBridge } from './subagent/mcp-bridge.ts'
 import { registerAntigravitySubagentProviders, type SubagentRegistryLike } from './subagent/provider.ts'
+import { registerAntigravitySubagentTool, type SubagentStarterLike, type ToolRegistryLike } from './subagent/tool.ts'
 
 export const name = PLUGIN_NAME
 export const inject = [
@@ -117,6 +118,7 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     })
 
     let disposeSubagents: (() => void) | undefined
+    let disposeSubagentTool: (() => void) | undefined
     const subagentsService = (ctx as unknown as { get?(s: string): unknown }).get?.('subagents') as
       | SubagentRegistryLike
       | undefined
@@ -127,6 +129,19 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
         runtime: (ctx as unknown as AdapterContextLike).subprocess,
         getParentSession: id => (ctx as unknown as AdapterContextLike).agents.get(id)?.session,
       })
+      const toolsService = (ctx as unknown as { get?(s: string): unknown }).get?.('tools') as
+        | ToolRegistryLike
+        | undefined
+      if (toolsService) {
+        disposeSubagentTool = registerAntigravitySubagentTool({
+          tools: toolsService,
+          subagents: subagentsService as unknown as SubagentStarterLike,
+          config,
+          oneShotProvider: snapshotConfig(config).subagentDefaultMode === 'one-shot'
+            ? PROVIDER_ID
+            : `${PROVIDER_ID}-oneshot`,
+        })
+      }
     }
 
     ctx.inject(['webServer', 'connection'], routeCtx => {
@@ -144,6 +159,7 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     })
 
     ;(ctx as unknown as { effect(fn: () => () => void): void }).effect(() => () => {
+      disposeSubagentTool?.()
       disposeSubagents?.()
       disposeSteer()
       disposeGuard()

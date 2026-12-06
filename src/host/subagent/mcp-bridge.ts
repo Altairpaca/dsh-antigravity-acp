@@ -13,6 +13,7 @@ const MAX_CHILDREN = 64
 const MAX_CONCURRENT_CALLS = 16
 const MAX_OUTPUT_CHARS = 12 * 1024
 const MAX_WAIT_MS = 10_000
+const NEVER_ABORTED = new AbortController().signal
 
 interface TrackedChild {
   readonly runId: string
@@ -32,12 +33,12 @@ export interface SubagentBridgeRuntimeLike {
     prompt: Array<{ type: 'text'; text: string }>
     maxDepth?: number
     role?: string
+    label?: string
+    delivery?: 'parent' | 'caller'
     agentOptions?: {
-      modelSelection?: {
-        provider: string
-        model: string
-        reasoningEffort?: string
-      }
+      provider?: string
+      model?: string
+      reasoningEffort?: string
     }
     signal?: AbortSignal
   }): Promise<{
@@ -234,17 +235,16 @@ export async function openSubagentMcpBridge(
       const activation = await subagents!.startActivation({
         parent: options.agent,
         provider: 'spawn',
-        role: route.role,
+        label: `agy:${route.role}`.slice(0, 64),
+        delivery: 'caller',
         prompt: [{ type: 'text', text: task }],
         maxDepth: 1,
         agentOptions: {
-          modelSelection: {
-            provider: route.provider,
-            model: route.model,
-            ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
-          },
+          provider: route.provider,
+          model: route.model,
+          ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
         },
-        signal: activePromptSignal,
+        signal: activePromptSignal ?? NEVER_ABORTED,
       })
 
       const runId = String(activation.id)

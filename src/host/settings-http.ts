@@ -9,6 +9,7 @@ import { snapshotConfig, type AntigravityConfig } from './config.ts'
 import { isLocalDeployment } from './deployment.ts'
 import type { McpGatewayRegistry, DshToolsServiceLike } from './mcp-gateway.ts'
 import { buildPromptAppendPreview } from './prompt-append.ts'
+import type { AntigravityModelInfo, DshProviderModels, SubagentModelCatalog } from '../shared/types.ts'
 
 const BASE = '/plugins/antigravity'
 const MAX_BODY_BYTES = 16_384
@@ -26,7 +27,8 @@ interface SettingsHttpParams {
   readonly ctx: Context
   readonly config: AntigravityConfig
   readonly adapter: Pick<AntigravityAdapter,
-    'catalogStatus' | 'refreshCatalog' | 'getSessionModeStatus' | 'getActiveSession' | 'setSessionMode' | 'listAcpSessions' | 'forkAcpSession'>
+    'catalogStatus' | 'refreshCatalog' | 'getSessionModeStatus' | 'getActiveSession' | 'setSessionMode' | 'listAcpSessions' | 'forkAcpSession'
+    | 'getPermissionStatus' | 'setSessionPermissionOverride'>
   readonly gatewayRegistry: McpGatewayRegistry
   readonly onCatalogRefreshed: () => void
 }
@@ -118,6 +120,31 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
     } }))
   }
 
+  const llmCatalog = async (): Promise<SubagentModelCatalog> => {
+    const llm = lookup.get?.('llm') as {
+      listProviders?(): Array<{ id: string; name: string }>
+      listModels?(provider: string): Promise<Array<{ id: string; name: string }>>
+    } | undefined
+    const agy = params.adapter.catalogStatus().models.map(model => ({ id: model.id, name: model.name })) as AntigravityModelInfo[]
+    const dsh: DshProviderModels[] = []
+    for (const provider of llm?.listProviders?.() ?? []) {
+      if (provider.id === PROVIDER_ID) continue
+      if (typeof llm?.listModels !== 'function') continue
+      try {
+        const models = await llm.listModels(provider.id)
+        if (!models.length) continue
+        dsh.push({
+          provider: provider.id,
+          name: provider.name || provider.id,
+          models: models.map(model => ({ id: model.id, name: model.name || model.id })),
+        })
+      } catch {
+        // One failing provider must not hide the rest of the directory.
+      }
+    }
+    return { agy, dsh }
+  }
+
   const toolsFor = (sessionId?: SessionId) => {
     const config = snapshotConfig(params.config)
     const enabled = config.enableMcpGateway && isLocalDeployment(params.ctx)
@@ -159,6 +186,17 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         if (!findAgySession(params.ctx, sessionId).blank) throw new HttpError(409, 'AGY_DRAFT_REQUIRED')
         await params.adapter.setSessionMode(sessionId, body.mode as AcpMode)
         return { ok: true, ...await sessionMode(sessionId) }
+      },
+    })
+    mount('/models', { GET: () => llmCatalog() })
+    mount('/permission', {
+      GET: (_req, url) => params.adapter.getPermissionStatus(readSessionId(url.searchParams.get('sessionId'))),
+      POST: async req => {
+        const body = await readJson(req)
+        const sessionId = readSessionId(body.sessionId)
+        findAgySession(params.ctx, sessionId)
+        params.adapter.setSessionPermissionOverride(sessionId, body.override ?? null)
+        return params.adapter.getPermissionStatus(sessionId)
       },
     })
     mount('/mcp-tools', { GET: (_req, url) => {
