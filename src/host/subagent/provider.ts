@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { EffectivePermission } from '../../shared/types.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
   assertUsableCwd,
@@ -26,6 +27,8 @@ export interface AntigravitySubagentProviderOptions {
   readonly runtime: SubprocessRuntimeLike
   readonly defaultModel?: string
   readonly getParentSession?: (parentId: string) => SessionLogTarget | undefined
+  /** Resolve the caller conversation's permission plan for the child ACP session. */
+  readonly resolvePermission?: (parent: unknown) => EffectivePermission | undefined
   readonly onError?: (error: Error, stopReason: SubagentStopReason) => void
 }
 
@@ -94,10 +97,12 @@ export class AntigravityOneShotSubagentProvider implements SubagentProvider {
     const config = snapshotConfig(this.options.config)
 
     // Publish ONLY after official agy acp initialize + session/new succeed
+    const permission = this.options.resolvePermission?.(request.parent)
     const childSession = await NativeAcpSession.start({
       runtime: this.options.runtime,
       config,
       cwd,
+      ...(permission ? { permission } : {}),
     })
 
     // Per-delegation model wins over the profile default; an invalid or
@@ -234,6 +239,7 @@ export function registerAntigravitySubagentProviders(params: {
   runtime: SubprocessRuntimeLike
   defaultModel?: string
   getParentSession?: (parentId: string) => SessionLogTarget | undefined
+  resolvePermission?: (parent: unknown) => EffectivePermission | undefined
   onError?: (error: Error, stopReason: SubagentStopReason) => void
 }): () => void {
   const disposers: Array<() => void> = []
@@ -249,6 +255,7 @@ export function registerAntigravitySubagentProviders(params: {
       runtime: params.runtime,
       defaultModel: params.defaultModel,
       getParentSession: params.getParentSession,
+      resolvePermission: params.resolvePermission,
       onError: params.onError,
     }
     return mode === 'continuable'

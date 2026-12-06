@@ -10,6 +10,7 @@ import {
   type DshToolsServiceLike,
 } from './mcp-gateway.ts'
 import { installModelFamilyGuard } from './model-family-guard.ts'
+import { readDshPermission, resolveEffectivePermission } from './permission.ts'
 import type { SessionBridgeLike } from './native-session.ts'
 import { buildPromptAppendPreview } from './prompt-append.ts'
 import { SlashCommandBridge, type CommandRuntimeLike } from './slash-commands.ts'
@@ -145,6 +146,11 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
         runtime: (ctx as unknown as AdapterContextLike).subprocess,
         defaultModel: snap.subagentModels[0] ?? adapter.catalogStatus().defaultModel?.id,
         getParentSession: id => (ctx as unknown as AdapterContextLike).agents.get(id)?.session,
+        resolvePermission: parent => {
+          const session = (parent as { session?: unknown } | undefined)?.session
+          if (!session) return undefined
+          return resolveEffectivePermission(snapshotConfig(config), readDshPermission(ctx as unknown as { get?(s: string): unknown }, session))
+        },
       })
       const toolsService = (ctx as unknown as { get?(s: string): unknown }).get?.('tools') as
         | ToolRegistryLike
