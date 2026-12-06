@@ -4,7 +4,6 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
   assertUsableCwd,
-  NO_START_CAPABILITIES,
   type ContinuableCreateRequest,
   type ContinuableCreateSpec,
   type ResolvedSubagentStartRequest,
@@ -69,7 +68,15 @@ function mapFinishToSubagentStop(kind: string): SubagentStopReason {
  */
 export class AntigravityOneShotSubagentProvider implements SubagentProvider {
   readonly name: string
-  readonly capabilities: SubagentCapabilities = NO_START_CAPABILITIES
+  // This backend applies an explicit provider/model/effort onto its own ACP
+  // session, so it does support start-time agentOptions even though it has no
+  // local DSH Agent, preset selection, output schema, or depth cap.
+  readonly capabilities: SubagentCapabilities = {
+    agentOptions: true,
+    agentPreset: false,
+    outputSchema: false,
+    depthLimit: false,
+  }
   readonly inheritsParentContext = false
   private readonly options: AntigravitySubagentProviderOptions
 
