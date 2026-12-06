@@ -130,6 +130,54 @@ describe('P1: next-turn fields reach already-running conversations', () => {
     }
   })
 
+
+  it('applies a permission override mode on the next turn of a live conversation', async () => {
+    const runtime = createMockSubprocessRuntime()
+    let preset = 'danger-full-access'
+    const ctx = createFakeContext({
+      runtime,
+      permissionPresets: {
+        current: () => preset,
+        resolve: () => preset === 'read-only'
+          ? { sandbox: 'read-only', approval: 'ask' }
+          : { sandbox: 'danger-full-access', approval: 'never' },
+      },
+    })
+    const store = new MemoryBindingStore()
+    const source: Record<string, unknown> = { ...DEFAULT_CONFIG, binaryPath: 'mock-agy', sessionIdleTtlMs: 0 }
+    const config = resolveConfig(source)
+    const adapter = new AntigravityAdapter(config, ctx as never, store, { sessionIdleTtlMs: 0, maxCachedSessions: 6 })
+    const agent = new FakeAgent('sess-live-mode')
+    ctx.agents.register(agent)
+
+    try {
+      const messages = [{ id: 'm1', role: 'user' as const, content: 'first' }]
+      await drainTurn(adapter, agent.id, messages)
+      const live = adapter.getActiveSession(agent.id)
+      assert.ok(live)
+      assert.equal(live.confirmedMode, 'default')
+
+      // A saved per-conversation override takes effect on the NEXT turn, not now.
+      adapter.setSessionPermissionOverride(agent.id, { mode: 'plan' })
+      assert.equal(live.confirmedMode, 'default', 'an idle live session is not switched by saving alone')
+      assert.equal(adapter.getPermissionStatus(agent.id).override?.mode, 'plan')
+      messages.push({ id: 'm2', role: 'user', content: 'second' })
+      await drainTurn(adapter, agent.id, messages)
+      assert.equal(adapter.getActiveSession(agent.id), live)
+      assert.equal(live.confirmedMode, 'plan')
+
+      // Switching the DSH preset to read-only also resolves to plan for the next turn.
+      adapter.setSessionPermissionOverride(agent.id, null)
+      preset = 'read-only'
+      messages.push({ id: 'm3', role: 'user', content: 'third' })
+      await drainTurn(adapter, agent.id, messages)
+      assert.equal(live.confirmedMode, 'plan')
+      assert.equal(adapter.getPermissionStatus(agent.id).effective.mode, 'plan')
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
   it('reports no change for an idempotent sync and leaves the live session alone', async () => {
     const runtime = createMockSubprocessRuntime()
     const ctx = createFakeContext({ runtime })
