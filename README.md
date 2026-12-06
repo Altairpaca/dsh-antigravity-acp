@@ -1,122 +1,61 @@
-# Antigravity native ACP
+# `@altairpaca/dsh-antigravity`
 
-[![npm version](https://img.shields.io/npm/v/dsh-antigravity-native)](https://www.npmjs.com/package/dsh-antigravity-native)
+Independent, full-featured Antigravity ACP plugin for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), built for `agy acp 1.5.25+` and DSH `0.2.2-rc.5+`.
 
-English | [中文](README.zh.md)
+> **Independent Evolution & Attribution**
+> This repository evolves independently from [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT). Original MIT copyright notices are preserved in [LICENSE](./LICENSE).
 
-A DSH bundle that integrates existing Antigravity CLI (`agy`) logins directly into DSH's native model selector, Workspace, Session list, and Chat. It acts as an append-only ACP client rather than replaying DSH history, with optional opt-in delegation to native DSH subagents.
+## Install
 
-Published as [`dsh-antigravity-native`](https://www.npmjs.com/package/dsh-antigravity-native) on npm.
-
-![Antigravity ACP conversation running in native DSH Chat](docs/preview.webp)
-
-## Key features
-
-- **Native DSH UX**: Exposes `agy`-advertised models and thinking levels directly in the DSH model picker, bound per Session to its DSH Workspace.
-- **Append-only ACP persistence**: Forwards only new user messages; restarts and idle evictions resume the bound `agy` Session seamlessly via stored bindings.
-- **Rich streaming & preview**: Converts ACP text and thinking into native Chat streams, rewrites `file://` Markdown links/images to DSH preview paths with `#L...` line ranges, supports image attachments (`PNG`, `JPEG`, `WebP`, `GIF`), surfaces compact ACP tool/plan progress (`showToolUpdates`), and retains failed-attempt thinking rows.
-- **Native approval & cancellation**: Integrates with DSH's approval service (selecting `reject_once` on denial when offered) and cancels pending ACP prompts cleanly on stop.
-- **Opt-in DSH subagents**: Configure a non-Antigravity DSH `provider/model` via a live grouped dropdown (with manual entry fallback) to let `agy` delegate tasks through the local `dsh_subagents` MCP bridge.
-- **Managed process lifecycle**: Reuses live sessions for model discovery, caches active `agy` processes with idle TTL (15 min) and LRU eviction (up to 6 sessions), and applies selective settings reload without killing unaffected sessions.
-
-## Install from npm
-
-Requires DSH `0.2.2-rc.5`, Node.js `>=22.19`, and an installed, already authenticated Antigravity CLI (`agy`).
+Requirements: DSH `0.2.2-rc.5+`, Node.js `>=22.19`, and the official Antigravity CLI (`agy`, `1.5.25+` recommended) signed in once outside DSH.
 
 ```sh
 # DSH Web
-dsh plugin --profile web add dsh-antigravity-native
+dsh plugin --profile web add @altairpaca/dsh-antigravity
 
 # DSH Desktop
-dsh plugin --profile desktop add dsh-antigravity-native
+dsh plugin --profile desktop add @altairpaca/dsh-antigravity
 ```
 
-You can also install and enable `dsh-antigravity-native` via DSH's plugin manager, then create a new DSH Session and select an **Antigravity ACP** model.
+After installing, check **Settings → Antigravity ACP** for the connection and model catalog, then pick an Antigravity model in a **new conversation**. The npm tarball ships built artifacts; installing from the Git URL requires `npm install && npm run build` first.
 
-## Quick start
+## Web settings and when they apply
 
-1. Sign in with the official `agy` CLI outside DSH if it is not already signed in.
-2. Install and enable this bundle.
-3. Start a new DSH Session in any Workspace and select an **Antigravity ACP** model and thinking level.
-4. Chat through the standard DSH composer and inspect responses in native Chat.
+**Antigravity ACP** in Settings has five sections: Connection & models, Defaults, Current session, Subagents, and Advanced & diagnostics. Every ACP-related profile setting is editable here, and none of them depends on the current conversation having selected an Antigravity model.
 
-The first prompt creates an `agy` Session in that DSH Session's working directory, and later turns continue the same session. If the managed `agy` process stops, restarts, or is evicted after idling, the next prompt restores it automatically via `session/resume`.
+Each field states its real effect boundary:
 
-## Model and Session boundaries
+- **Next AGY conversation**: process/launch flags, startup mode, extra directories, MCP gateway, prompt append, sandbox and auto-approve. Saving never kills a running conversation; it keeps its current flags until it ends naturally.
+- **Next turn**: tool-progress display, timeouts, context window, session pool, DSH agent-message forwarding, and the current conversation's ACP mode override.
+- **Next directory refresh**: model-discovery workspace.
 
-- **Live `agy` catalog**: Model and thinking choices come from `agy` `configOptions`; nothing is hardcoded. When a live session is already active, model discovery reuses its metadata instead of spawning an extra probe process.
-- **Same-family switching**: Antigravity Sessions can switch among `agy`-advertised models, but cannot switch to a DSH-native model.
-- **No cross-family adoption**: DSH-native Sessions cannot switch to Antigravity, and existing DSH Sessions with prior messages cannot adopt Antigravity.
-- **Guard enforcement**: An illegal cross-family selection is restored to the latest valid choice with a native notice, and `agent/pre-step` rejects any remaining cross-family request.
-- **Fixed Workspace**: A bound Session's working directory cannot change; start a new DSH Session for another directory.
+**Permission sync**: by default AGY follows the conversation's DSH permission preset — `danger-full-access` turns the AGY sandbox off and treats `approval never` as allow; `workspace-write` keeps the sandbox on; `read-only` starts in ACP `plan` mode. With `approval ask`, every ACP tool request goes through DSH approval. You can switch to a manual override, or apply a per-conversation override from the Current session tab: approval and mode apply next turn, while sandbox/auto-approve need a new conversation (the UI warns when the live process has drifted).
 
-## History, tools, and approvals
+**Subagent model checkboxes**: DSH → AGY exposes AGY models as checkboxes, and the `subagent_antigravity` tool only accepts checked models. AGY → DSH exposes DSH provider/model routes as grouped checkboxes; only checked routes become bridge roles. Both apply to newly started conversations/delegations, and saved-but-offline models stay visible instead of being silently dropped.
 
-- **Independent context ownership**: Antigravity owns its own context, system prompts, tools, token accounting, and KV cache. DSH stores messages only for Chat display; prior DSH history, system prompts, and DSH tool declarations are not sent to `agy`.
-- **In-stream preview links**: Markdown `file://` links, images, autolinks, and reference definitions outside code fences and inline code are rewritten on the fly to local filesystem paths with `#L...` line ranges so DSH opens them in preview.
-- **Tool & plan summaries (`showToolUpdates`)**: ACP tool notifications are never re-executed as DSH tools. When `showToolUpdates` is enabled (default), compact tool call and plan progress summaries are appended to the collapsible thinking (`reasoning`) stream.
-- **Approvals & cancellation**: Tool permission requests route through DSH's approval service (use a DSH preset with approval set to `ask` to review permission cards). Denials select `reject_once` when offered by `agy` without aborting the whole prompt; stopping sends `session/cancel` cleanly.
-- **Interrupted reasoning**: Chat retains reasoning emitted by `agy`, including a collapsed thinking row for failed attempts with a recorded Antigravity route.
-- **Mutation guards & utility isolation**: Duplicate retries, history edits, forks, regeneration, and DSH compaction are rejected instead of replaying an uncertain task. Title generation uses an isolated Utility Session when `generateTitle` is enabled (disabled by default; declined before spawning `agy` when off). ACP initialization reports the real `dsh-antigravity-native` name and version.
+To change startup mode or MCP tools for a draft, select an Antigravity model in a conversation that has not started its first turn. Saving a mode records a startup preference, not confirmation from AGY. A draft cannot grant tools or writes outside the active profile's policy.
 
-### Native DSH subagents
+## Key Features
 
-In **Settings → Antigravity → Native DSH subagent model**, select a non-Antigravity DSH model from the live grouped dropdown (Antigravity/`agy` providers are filtered out to prevent recursion; **Manual entry** is available as a fallback for custom `provider/model` IDs, including IDs containing `/`). Select **Disabled (none)** to turn delegation off.
+- **Native Timeline Cards (No Thinking Dump)**: Persists intermediate steps via DSH Session Format v4 `appendPluginRecord` (`plugin:antigravity/tool-call`, `plugin:antigravity/plan`, `plugin:antigravity/subagent`, `plugin:antigravity/command`), syncs ACP `plan` updates to native `todo/write` (`TodoPanel`), renders native Web Client cards (collapsible tool cards with diffs & locations, plan progress bar, subagent & command cards), and keeps `reasoning-delta` strictly for `agent_thought_chunk`.
+- **Lossless Mid-Turn Steer & Soft Cancel**: Intercepts human steers on `agent/inbox/inserted`, bypass-consumes the inbox entry, appends `user/message` (`surfaceOp: 'append'`), tracks durable `forwardedMessageIds` (eliminating `ACP_DUPLICATE_PROMPT` false positives), merges concurrent Prompt A + Prompt B into a single DSH `stream()`, and uses soft `session/cancel` without killing the live ACP subprocess.
+- **Full ACP Native Capabilities**: Supports `session/set_mode` (`default` / `accept-edits` / `plan`), real-time `usage_update` + `_meta.antigravity.tier` context window, `session_info_update` title sync, `elicitation/create` → `ctx.userQuestions`, collision-safe native slash command passthrough (`/agy-compact`, `/agy-plan`, `/agy-mode`, non-colliding commands) with silent `/compact` receipt synthesis, `session/fork`, `session/list`, `session/load`, `additionalDirectories`, and `embeddedContext`.
+- **Bidirectional Subagent Architecture**:
+  - **DSH → Antigravity**: Registers `antigravity` (plus companion mode) on `ctx.subagents.registerProvider` supporting both `one-shot` and `continuable` modes.
+  - **Antigravity → DSH**: Upgraded loopback HTTP MCP bridge supporting multi-role DSH subagent routes (`subagentRoleRoutes`), returning pure structured JSON only.
+- **Pre-Session Prompt Append & Read-Only-by-Default MCP Gateway**:
+  - Extracts non-tool persona/instructions and `@changfenhuang/dsh-genui` fence syntax via `ctx.agentPresets.presetForSession` + `ctx.systemPrompt.assemble`, strictly writing to `_meta.antigravity.systemPrompt.append` (with UI preview).
+  - Pre-session selectable loopback MCP Gateway defaults to `@restregular/dsh-memory` read-only tools (`memory_search`, `memory_get`, `memory_list`, `memory_scopes`), keeps all privacy write operations (`memory_save`, `memory_forget`, etc.) **OFF by default** and gated by explicit opt-in + DSH approval confirmation, supports optional read-only domain tools (e.g. `dsh-finance-tools`), and strictly excludes `dsh-context`, DSH built-in tools (`bash`/`fs`/`edit`/`todo`/`plan`), and other LLM providers.
 
-- Enabling this option lets `agy` delegate tasks to the selected DSH model via the session-scoped `dsh_subagents` MCP tools (`start_subagent`, `subagent_status`, `send_subagent_message`), which incurs usage with that model's provider.
-- Requires a loopback-only DSH Host (`127.0.0.1` / `localhost`) with DSH's native `spawn` subagent backend and Session persistence enabled.
-- Child runs appear in DSH's subagent tree and remain in DSH history; handles stay valid for the lifetime of the `agy` connection (reconnecting, reloading, or changing `subagentRoute` creates a fresh bridge).
+## Compliance Guarantees (Antigravity Supplemental Terms §6)
 
-## Preferences & live updates
+1. Invokes only the unmodified official `agy acp` binary.
+2. Never extracts, caches, proxies, or pools Antigravity OAuth tokens.
+3. Never overrides the system prompt or strips `agy` native tools (`_meta.antigravity.systemPrompt.append` is strictly append-only).
+4. Privacy-sensitive MCP bridges default to read-only; write tools are disabled by default and require explicit enablement plus per-call DSH human approval.
 
-Open **Settings → Antigravity** to edit all plugin settings. Edits are staged locally and saved together via **Save changes** (external updates refresh untouched fields; same-field conflicts preserve your draft with a notice).
+## Migrating from `antigravity-native` (P5)
 
-- **Selective hot reload**: Saving updates live configuration without restarting the plugin and invalidates only what changed:
-  - Display/metadata fields (`showToolUpdates`, `generateTitle`, `contextWindow`, etc.) take effect without killing active `agy` sessions or re-probing models.
-  - `discoveryWorkspace` refreshes model discovery without closing active chat sessions.
-  - `subagentRoute` closes cached sessions so MCP bridges rebuild cleanly, while keeping the model catalog cached.
-  - `binaryPath`, `sandbox`, and `allowNonLocalhost` reset both discovery and cached sessions.
-- **Title generation**: Off by default; enabling it opens a risk confirmation dialog first (staged on confirm, applied on save). `discoveryWorkspace` is editable only while `generateTitle` is on, though any saved path remains active when locked.
-- **Subagent model selector**: Automatically fetches configured non-Antigravity DSH models when DSH's catalog service is available, refreshes on adapter/settings updates, retains temporarily unavailable saved routes, and supports toggling to **Manual entry**.
-
-## Configuration
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `generateTitle` | `false` | Allow model-backed DSH titles via an independent `agy` Utility Session after risk confirmation; when off, DSH keeps its fallback title |
-| `showToolUpdates` | `true` | Append compact ACP tool call and plan progress summaries into the collapsible thinking section |
-| `binaryPath` | `agy` | Existing Antigravity CLI executable name or absolute path |
-| `discoveryWorkspace` | — | Optional workspace for model discovery and utility requests (defaults to DSH's process cwd); ordinary sessions always use their own DSH Workspace |
-| `sandbox` | `true` | Pass `--sandbox` to `agy acp` |
-| `allowNonLocalhost` | `false` | Allow model discovery and prompts when the Host's Web listener binds beyond loopback |
-| `subagentRoute` | — | Non-Antigravity DSH `provider/model` selected or entered for `agy` delegation via DSH's native `spawn` backend; unset disables delegation |
-| `requestTimeoutMs` | `30000` | ACP initialization and model configuration timeout (ms) |
-| `stopGraceMs` | `5000` | EOF grace period (ms) before terminating a managed subprocess |
-| `contextWindow` | `110000` | Conservative context window metadata reported to DSH (raise this in Settings if switching models in a long Antigravity Session triggers `MODEL_SWITCH_COMPACTION_FAILED`) |
-| `maxPromptBytes` | `180000` | Maximum serialized utility prompt size in bytes |
-
-## Known limitations
-
-- Existing `agy` Sessions created outside DSH are not imported.
-- Editing, forking, regeneration, and DSH compaction are rejected for Antigravity-bound Sessions.
-- Because `compaction-basic` checks DSH's visible chat history against `contextWindow` when switching models in the same Session, switching Antigravity models in a very long Session can fail with `MODEL_SWITCH_COMPACTION_FAILED`; raising `contextWindow` in **Settings → Antigravity** or starting a new Session avoids this.
-- Full interactive ACP tool cards, diffs, and artifacts are not rendered; when `showToolUpdates` is enabled, compact tool call and plan summaries appear inside the collapsible thinking block.
-- Image attachments (`PNG`, `JPEG`, `WebP`, `GIF`) are forwarded natively when supported by both `agy` and DSH's attachment store; non-image file attachments are not forwarded natively.
-- Model-family filtering in the picker is enforced via automatic selection restoration and execution-time rejection rather than a Core selection hook.
-- This integration has no Google or DeepSeek endorsement. Personal-subscription use remains subject to Google's terms and product-specific clarifications.
-
-## Verification
-
-```sh
-npm install --ignore-scripts
-npm run check
-node scripts/probe-real.mjs /abs/path/to/workspace
-```
-
-The real probe consumes Antigravity quota and requires an already authenticated `agy` CLI.
-
-## Friendly links
-
-- [V2EX](https://v2ex.com/)
-- [Linux.do](https://linux.do/)
-- [NodeSeek](https://www.nodeseek.com/)
+- Package name changes from `dsh-antigravity-native` to `@altairpaca/dsh-antigravity`.
+- Unified Provider ID changes from `antigravity-native` to `antigravity` (both LLM Provider and Subagent Provider).
+- Existing `antigravity-native` sessions remain readable in DSH history; start new sessions under provider `antigravity` after replacing the plugin entry in your DSH profile `cordis.yml`.

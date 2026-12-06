@@ -1,0 +1,1025 @@
+import { createHash } from 'node:crypto'
+import { realpath, stat } from 'node:fs/promises'
+import { RequestError } from '@agentclientprotocol/sdk'
+import {
+  LlmAdapter,
+  LlmError,
+  type GenerateOptions,
+  type LlmModelInfo,
+  type LlmProviderInfo,
+  type LlmResolvedModelInfo,
+  type PreparedAdapterCall,
+  type StreamChunk,
+} from '@deepseek-ai/dsh-llm'
+import type { Session } from '@deepseek-ai/dsh-session'
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  MAX_SINGLE_IMAGE_BYTES,
+  PROVIDER_ID,
+  type AcpMode,
+} from '../shared/constants.ts'
+import type {
+  AcpAvailableCommand,
+  AcpUsageSnapshot,
+  EffectivePermission,
+  PermissionStatus,
+  SessionBinding,
+  SessionPermissionOverride,
+} from '../shared/types.ts'
+import type { AcpNewSessionOptions, SubprocessRuntimeLike } from './acp-process.ts'
+import type { BindingStoreLike } from './binding-store.ts'
+import {
+  resolveDiscoveryWorkspace,
+  snapshotConfig,
+  type AntigravityConfig,
+} from './config.ts'
+import { isLocalDeployment } from './deployment.ts'
+import { AntigravityError, createLlmError } from './errors.ts'
+import {
+  permissionLaunchFlags,
+  readDshPermission,
+  resolveEffectivePermission,
+  sanitizeSessionOverride,
+} from './permission.ts'
+import type { SessionLogTarget } from './event-mapper.ts'
+import { ModelCatalog, readCatalog, type CatalogSnapshot, type CatalogStatus } from './model-catalog.ts'
+import {
+  agentMessagePrompt,
+  analyzePendingMessages,
+  buildPromptBlocks,
+  hasActiveImages,
+  isHumanMessage,
+  messageSignature,
+  isAcpId,
+  utilityPrompt,
+  type AttachmentsServiceLike,
+  type DshMessageLike,
+} from './model-utils.ts'
+import {
+  NativeAcpSession,
+  type ApprovalServiceLike,
+  type SessionBridgeLike,
+  type UserQuestionsServiceLike,
+} from './native-session.ts'
+
+const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
+const DEFAULT_MAX_CACHED_SESSIONS = 6
+
+const RESTART_CONFIG_KEYS: (keyof AntigravityConfig)[] = [
+  'binaryPath',
+  'sandbox',
+  'autoApproveTools',
+  'allowNonLocalhost',
+  'enablePromptAppend',
+  'enableMcpGateway',
+  'mcpGatewayAllowWrite',
+]
+const BRIDGE_CONFIG_KEYS: (keyof AntigravityConfig)[] = ['subagentRoute', 'subagentRoleRoutes']
+const DISCOVERY_CONFIG_KEYS: (keyof AntigravityConfig)[] = ['discoveryWorkspace', 'requestTimeoutMs', 'stopGraceMs', 'contextWindow']
+const MAX_DISCOVERY_MS = 30_000
+
+export interface AdapterAgentLike {
+  readonly id: string
+  readonly session: Session | SessionLogTarget
+}
+
+export interface AdapterContextLike {
+  readonly subprocess: SubprocessRuntimeLike
+  readonly workingDirectory: { get(session: unknown): string }
+  readonly agents: { get(id: string): AdapterAgentLike | undefined }
+  get?(service: string): unknown
+  logger?: { warn?(msg: string): void; info?(msg: string): void }
+}
+
+export interface AdapterHooks {
+  readonly createBridges?: (params: {
+    sessionId: string
+    agent: AdapterAgentLike
+    config: AntigravityConfig
+    cwd: string
+  }) => Promise<readonly SessionBridgeLike[]>
+  readonly buildSystemPromptAppend?: (params: {
+    sessionId: string
+    agent: AdapterAgentLike
+    config: AntigravityConfig
+  }) => Promise<string | undefined>
+  readonly onAvailableCommandsUpdate?: (commands: readonly AcpAvailableCommand[]) => void
+  /** Optional trusted identity boundary. Return an opaque authorization epoch, not a token.
+   *  Standard AGY ACP does not currently expose such a signal; absent this hook stale entries are never routable. */
+  readonly verifyCatalogScope?: (signal: AbortSignal) => Promise<string | undefined>
+}
+
+export interface AdapterOptions {
+  readonly sessionIdleTtlMs?: number
+  readonly maxCachedSessions?: number
+  readonly hooks?: AdapterHooks
+}
+
+function classifyError(error: unknown): LlmError {
+  if (error instanceof LlmError) return error
+  if (error instanceof AntigravityError) return createLlmError(error.message, error.code)
+  if (error instanceof RequestError) {
+    if (error.code === -32000 || error.code === 401) {
+      return createLlmError(
+        'Sign in with the official agy CLI outside DSH, then retry. This plugin never extracts or proxies OAuth tokens.',
+        'ACP_AUTH_REQUIRED',
+      )
+    }
+    if (error.code === 403) return createLlmError('Antigravity denied this ACP request.', 'ACP_PERMISSION_DENIED')
+    return createLlmError(`Antigravity rejected the ACP request (${error.code}): ${error.message}`, 'ACP_RPC_ERROR')
+  }
+  const msg = error instanceof Error ? error.message : String(error)
+  return createLlmError(
+    `Antigravity disconnected (${msg}). Reopen the Session and verify agy status before retrying.`,
+    'ACP_DISCONNECTED',
+  )
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    return JSON.stringify(a) === JSON.stringify(b)
+  }
+  return false
+}
+
+/**
+ * Antigravity ACP LLM Adapter for DSH.
+ *
+ * Features:
+ * - Provider ID `'antigravity'`
+ * - Durable `forwardedMessageIds` Set (no brittle `forwardedUserCount`)
+ * - Real-time `usage_update` + `_meta.antigravity.tier` context window
+ * - `session_info_update` → DSH `session/title` synchronization
+ * - `session/set_mode`, `session/fork`, `session/list`, `session/load`
+ * - `_meta.antigravity.systemPrompt.append`, `additionalDirectories`, `embeddedContext`
+ * - Lossless mid-turn steer watermark integration
+ */
+export class AntigravityAdapter extends LlmAdapter {
+  readonly config: AntigravityConfig
+  readonly ctx: AdapterContextLike
+  readonly store: BindingStoreLike
+  private readonly hooks: AdapterHooks
+  private readonly sessions = new Map<string, NativeAcpSession>()
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly activePrompts = new Map<string, number>()
+  private readonly retiring = new Set<Promise<unknown>>()
+  private readonly liveForwardedIds = new Map<string, Set<string>>()
+  private readonly liveContextWindows = new Map<string, number>()
+  private readonly sessionModes = new Map<string, AcpMode>()
+  private readonly sessionAdditionalDirs = new Map<string, string[]>()
+  private readonly sessionPermissionOverrides = new Map<string, SessionPermissionOverride>()
+  private readonly optionSessionIdleTtlMs: number | undefined
+  private readonly optionMaxCachedSessions: number | undefined
+
+  private readonly catalog = new ModelCatalog()
+  private configGeneration = 0
+  private lastConfig: AntigravityConfig
+  private readonly sessionIdleTtlMs: number
+  private readonly maxCachedSessions: number
+  private disposed = false
+
+  constructor(
+    config: AntigravityConfig,
+    ctx: AdapterContextLike,
+    store: BindingStoreLike,
+    options: AdapterOptions = {},
+  ) {
+    super()
+    this.config = config
+    this.ctx = ctx
+    this.store = store
+    this.hooks = options.hooks ?? {}
+    this.lastConfig = snapshotConfig(config)
+    this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
+    this.maxCachedSessions = options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS
+    this.optionSessionIdleTtlMs = options.sessionIdleTtlMs
+    this.optionMaxCachedSessions = options.maxCachedSessions
+  }
+
+  override providerInfo(provider: string): LlmProviderInfo {
+    return { id: provider || PROVIDER_ID, name: 'Antigravity ACP' }
+  }
+
+  getActiveSession(sessionId: string): NativeAcpSession | undefined {
+    const session = this.sessions.get(sessionId)
+    if (!session || session.disconnected || !session.process) return undefined
+    return session
+  }
+
+  /** Called synchronously by `steer-router` when a mid-turn steer is dispatched. */
+  recordForwardedMessage(sessionId: string, messageKey: string, _signature: string): void {
+    let set = this.liveForwardedIds.get(sessionId)
+    if (!set) {
+      set = new Set()
+      this.liveForwardedIds.set(sessionId, set)
+    }
+    set.add(messageKey)
+  }
+
+  setSessionAdditionalDirectories(sessionId: string, dirs: readonly string[]): void {
+    this.sessionAdditionalDirs.set(sessionId, [...dirs])
+  }
+
+  getLatestContextWindow(sessionId?: string): number {
+    if (sessionId && this.liveContextWindows.has(sessionId)) {
+      return this.liveContextWindows.get(sessionId)!
+    }
+    const catalog = this.catalog.available()
+    if (catalog) return catalog.contextWindow
+    return snapshotConfig(this.config).contextWindow || DEFAULT_CONTEXT_WINDOW
+  }
+
+  async getSessionModeStatus(sessionId: string): Promise<{ requestedMode: AcpMode | null; appliedMode: AcpMode | null }> {
+    const binding = await this.store.get(sessionId)
+    return {
+      requestedMode: this.sessionModes.get(sessionId) ?? binding?.mode ?? null,
+      appliedMode: this.getActiveSession(sessionId)?.confirmedMode ?? null,
+    }
+  }
+
+  async setSessionMode(sessionId: string, mode: AcpMode): Promise<void> {
+    // Store the startup intent before publishing it. A not-yet-bound session can only hold it in memory.
+    await this.store.patch(sessionId, { mode })
+    this.sessionModes.set(sessionId, mode)
+    const live = this.getActiveSession(sessionId)
+    if (live) await live.setMode(mode)
+  }
+
+  /** Current override selected inside one Antigravity conversation. */
+  getSessionPermissionOverride(sessionId: string): SessionPermissionOverride | null {
+    return this.sessionPermissionOverrides.get(sessionId) ?? null
+  }
+
+  /** Replace (or clear) the per-conversation permission override. */
+  setSessionPermissionOverride(sessionId: string, value: unknown): SessionPermissionOverride | null {
+    const override = sanitizeSessionOverride(value)
+    if (override) this.sessionPermissionOverrides.set(sessionId, override)
+    else this.sessionPermissionOverrides.delete(sessionId)
+    return override
+  }
+
+  private effectivePermissionFor(sessionId: string, agent?: AdapterAgentLike): EffectivePermission {
+    const dsh = readDshPermission(this.ctx, agent?.session)
+    return resolveEffectivePermission(
+      snapshotConfig(this.config),
+      dsh,
+      this.sessionPermissionOverrides.get(sessionId),
+    )
+  }
+
+  /** Resolved DSH-vs-override permission plan plus live-process drift for one conversation. */
+  getPermissionStatus(sessionId: string): PermissionStatus {
+    const agent = this.ctx.agents.get(sessionId)
+    const dsh = readDshPermission(this.ctx, agent?.session)
+    const effective = this.effectivePermissionFor(sessionId, agent)
+    const live = this.getActiveSession(sessionId)
+    const launchFlags = live?.launchPermission ? permissionLaunchFlags(live.launchPermission) : null
+    const expected = permissionLaunchFlags(effective)
+    return {
+      sessionId,
+      dsh,
+      effective,
+      live: launchFlags,
+      override: this.sessionPermissionOverrides.get(sessionId) ?? null,
+      stale: launchFlags !== null && (launchFlags.sandbox !== expected.sandbox || launchFlags.autoApproveTools !== expected.autoApproveTools),
+      running: live !== undefined,
+    }
+  }
+
+  async listAcpSessions(cwd?: string): Promise<readonly { sessionId: string; cwd?: string; title?: string; updatedAt?: string }[]> {
+    const config = snapshotConfig(this.config)
+    this.assertDeployment(config)
+    const live = this.reusableLiveSession(config)
+    if (live?.process) {
+      const res = await live.process.listSessions(cwd)
+      return res.sessions
+    }
+    const ephemeral = await NativeAcpSession.start({
+      runtime: this.ctx.subprocess,
+      config,
+      cwd: cwd || resolveDiscoveryWorkspace(config),
+    })
+    try {
+      const res = await ephemeral.process!.listSessions(cwd)
+      return res.sessions
+    } finally {
+      await ephemeral.close()
+    }
+  }
+
+  async forkAcpSession(
+    sourceDshSessionId: string,
+    targetDshSessionId?: string,
+  ): Promise<{ agySessionId: string; cwd: string }> {
+    const config = snapshotConfig(this.config)
+    this.assertDeployment(config)
+    const binding = await this.store.get(sourceDshSessionId)
+    const live = this.getActiveSession(sourceDshSessionId)
+    const parentAgyId = live?.sessionId ?? binding?.agySessionId
+    const cwd = live?.cwd ?? binding?.cwd
+    if (!parentAgyId || !cwd) {
+      throw createLlmError('Cannot fork: source session is not bound to Antigravity.', 'ACP_FORK_UNAVAILABLE')
+    }
+
+    let forkedId: string
+    if (live?.process) {
+      const res = await live.process.forkSession(parentAgyId, cwd, [])
+      forkedId = res.sessionId
+    } else {
+      const ephemeral = await NativeAcpSession.start({
+        runtime: this.ctx.subprocess,
+        config,
+        cwd,
+        sessionId: parentAgyId,
+      })
+      try {
+        const res = await ephemeral.process!.forkSession(parentAgyId, cwd, [])
+        forkedId = res.sessionId
+      } finally {
+        await ephemeral.close()
+      }
+    }
+
+    if (targetDshSessionId) {
+      await this.store.put(targetDshSessionId, {
+        agySessionId: forkedId,
+        cwd,
+        forwardedMessageIds: [...(binding?.forwardedMessageIds ?? [])],
+        ...(binding?.lastUserSignature ? { lastUserSignature: binding.lastUserSignature } : {}),
+        ...(binding?.mode ? { mode: binding.mode } : {}),
+        parentAgySessionId: parentAgyId,
+      })
+    }
+    return { agySessionId: forkedId, cwd }
+  }
+
+  async loadAcpSession(
+    agySessionId: string,
+    targetDshSessionId: string,
+    cwd: string,
+  ): Promise<SessionBinding> {
+    const config = snapshotConfig(this.config)
+    this.assertDeployment(config)
+    const live = this.reusableLiveSession(config)
+    let title: string | undefined
+    if (live?.process) {
+      await live.process.loadSession(agySessionId, cwd, [])
+    } else {
+      const ephemeral = await NativeAcpSession.start({
+        runtime: this.ctx.subprocess,
+        config,
+        cwd,
+        sessionId: agySessionId,
+      })
+      try {
+        await ephemeral.process!.loadSession(agySessionId, cwd, [])
+        title = ephemeral.title
+      } finally {
+        await ephemeral.close()
+      }
+    }
+    const binding: SessionBinding = {
+      agySessionId,
+      cwd,
+      forwardedMessageIds: [],
+      ...(title ? { title } : {}),
+    }
+    await this.store.put(targetDshSessionId, binding)
+    return binding
+  }
+
+  private clearIdleTimer(sessionId: string): void {
+    const timer = this.idleTimers.get(sessionId)
+    if (!timer) return
+    clearTimeout(timer)
+    this.idleTimers.delete(sessionId)
+  }
+
+  private retireSessions(sessions: readonly NativeAcpSession[]): void {
+    if (!sessions.length) return
+    const closing = Promise.allSettled(sessions.map(session => session.close()))
+    this.retiring.add(closing)
+    void closing.then(() => {
+      this.retiring.delete(closing)
+    })
+  }
+
+  private retireAllSessions(): void {
+    for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
+    const sessions = [...this.sessions.values()]
+    this.sessions.clear()
+    this.retireSessions(sessions)
+  }
+
+  private touchSession(sessionId: string, session: NativeAcpSession): void {
+    this.sessions.delete(sessionId)
+    this.sessions.set(sessionId, session)
+  }
+
+  private scheduleIdleEviction(sessionId: string, session: NativeAcpSession): void {
+    this.clearIdleTimer(sessionId)
+    const ttl = this.optionSessionIdleTtlMs ?? snapshotConfig(this.config).sessionIdleTtlMs
+    if (this.disposed || !(ttl > 0 && Number.isFinite(ttl))) return
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(sessionId)
+      if ((this.activePrompts.get(sessionId) ?? 0) > 0) return
+      if (this.sessions.get(sessionId) === session) {
+        this.sessions.delete(sessionId)
+        this.retireSessions([session])
+      }
+    }, ttl)
+    timer.unref?.()
+    this.idleTimers.set(sessionId, timer)
+  }
+
+  private evictExcessSessions(protectedSessionId: string): void {
+    const max = this.optionMaxCachedSessions ?? snapshotConfig(this.config).maxCachedSessions
+    if (!(max >= 0) || !Number.isFinite(max)) return
+    while (this.sessions.size > max) {
+      let evicted = false
+      for (const [candidateId, candidateSession] of this.sessions) {
+        if (candidateId === protectedSessionId && max > 0) continue
+        if ((this.activePrompts.get(candidateId) ?? 0) > 0) continue
+        this.clearIdleTimer(candidateId)
+        this.sessions.delete(candidateId)
+        this.retireSessions([candidateSession])
+        evicted = true
+        break
+      }
+      if (!evicted) break
+    }
+  }
+
+  syncConfig(): { changed: boolean; replaceModels: boolean } {
+    const next = snapshotConfig(this.config)
+    const prev = this.lastConfig
+    this.lastConfig = next
+
+    const allKeys = Object.keys(next) as (keyof AntigravityConfig)[]
+    if (!allKeys.some(key => !sameValue(next[key], prev[key]))) {
+      return { changed: false, replaceModels: false }
+    }
+    this.configGeneration += 1
+    const restartAll = RESTART_CONFIG_KEYS.some(key => !sameValue(next[key], prev[key]))
+    const restartBridge = BRIDGE_CONFIG_KEYS.some(key => !sameValue(next[key], prev[key]))
+    const discoveryChanged = DISCOVERY_CONFIG_KEYS.some(key => !sameValue(next[key], prev[key]))
+    const resetCatalog = restartAll || discoveryChanged
+
+    if (resetCatalog) this.catalog.reset()
+    // New values apply to conversations started after this change. Existing
+    // conversations keep their launched process/bridges so saving settings can
+    // never interrupt a running AGY turn; per-turn fields below are copied so
+    // the next turn already sees them.
+    void restartAll
+    void restartBridge
+    for (const session of this.sessions.values()) session.config = next
+    return {
+      changed: true,
+      replaceModels: resetCatalog || next.contextWindow !== prev.contextWindow,
+    }
+  }
+
+  private assertGeneration(generation: number): void {
+    if (this.disposed) throw createLlmError('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
+    if (generation !== this.configGeneration) {
+      throw createLlmError(
+        'Antigravity settings changed while preparing this request. Retry to apply the updated settings.',
+        'ACP_CONFIG_CHANGED',
+      )
+    }
+  }
+
+  private assertDeployment(config: AntigravityConfig): void {
+    if (!config.allowNonLocalhost && !isLocalDeployment(this.ctx)) {
+      throw createLlmError(
+        'Antigravity is disabled on a non-localhost DSH listener. Enable Allow non-localhost deployments in Settings → Antigravity first.',
+        'ACP_NON_LOCALHOST_DISABLED',
+      )
+    }
+  }
+
+  private inputModalitiesFor(supportsImage: boolean): ('text' | 'image')[] {
+    return supportsImage && this.ctx.get?.('attachments') ? ['text', 'image'] : ['text']
+  }
+
+  override imageRequestTarget(
+    _provider: string,
+    _model: string,
+    image: Parameters<LlmAdapter['imageRequestTarget']>[2],
+  ): ReturnType<LlmAdapter['imageRequestTarget']> {
+    const bytes = image.bytes
+    const maxBytes = typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0
+      ? Math.min(bytes, MAX_SINGLE_IMAGE_BYTES)
+      : MAX_SINGLE_IMAGE_BYTES
+    return {
+      width: image.width,
+      height: image.height,
+      maxBytes,
+    }
+  }
+
+  private reusableLiveSession(config: AntigravityConfig): NativeAcpSession | undefined {
+    for (const session of this.sessions.values()) {
+      if (!session.process || session.disconnected) continue
+      if (
+        session.config.binaryPath !== config.binaryPath
+        || session.config.sandbox !== config.sandbox
+        || session.config.autoApproveTools !== config.autoApproveTools
+      ) {
+        continue
+      }
+      return session
+    }
+    return undefined
+  }
+
+  catalogStatus(): CatalogStatus {
+    this.syncConfig()
+    return this.catalog.status()
+  }
+
+  async refreshCatalog(): Promise<CatalogStatus> {
+    this.syncConfig()
+    if (!this.disposed) await this.discoverCatalog(true)
+    return this.catalogStatus()
+  }
+
+  private async discoverCatalog(force: boolean): Promise<void> {
+    const config = snapshotConfig(this.config)
+    await this.catalog.discover({
+      force,
+      timeoutMs: Math.min(config.requestTimeoutMs, MAX_DISCOVERY_MS),
+      probe: async (signal, identify) => {
+        this.assertDeployment(config)
+        const runtime = this.ctx.subprocess
+        const cwd = resolveDiscoveryWorkspace(config)
+        const executable = await runtime.resolveExecutable(config.binaryPath)
+        signal.throwIfAborted()
+        const firstScope = this.hooks.verifyCatalogScope
+          ? await this.verifiedCatalogScope(executable, cwd, signal)
+          : undefined
+        identify(firstScope)
+        signal.throwIfAborted()
+        // Always probe a new ACP session. Reusing a conversation can substitute its selected model for the ACP default.
+        const session = await NativeAcpSession.start({
+          runtime: { resolveExecutable: async () => executable, spawn: spec => runtime.spawn(spec) },
+          config,
+          cwd,
+          signal,
+          discoveryOnly: true,
+          onAvailableCommandsUpdate: cmds => {
+            if (!signal.aborted) this.hooks.onAvailableCommandsUpdate?.(cmds)
+          },
+        })
+        try {
+          if (this.hooks.verifyCatalogScope && firstScope !== await this.verifiedCatalogScope(executable, cwd, signal)) {
+            throw createLlmError('Antigravity authorization changed while discovering models. Retry discovery.', 'ACP_AUTH_REQUIRED')
+          }
+          const version: unknown = session.process?.initializeResult?.agentInfo
+          return readCatalog({
+            configOptions: session.configOptions,
+            supportsImage: session.promptCapabilities.image,
+            contextWindow: session.contextWindow,
+            version: version && typeof version === 'object' && 'version' in version ? version.version : undefined,
+          })
+        } finally {
+          await session.close()
+        }
+      },
+    })
+  }
+
+  private async verifiedCatalogScope(executable: string, cwd: string, signal: AbortSignal): Promise<string | undefined> {
+    const scope = await this.hooks.verifyCatalogScope?.(signal)
+    if (!scope) return undefined
+    const path = await realpath(executable)
+    const file = await stat(path, { bigint: true })
+    signal.throwIfAborted()
+    return createHash('sha256').update(JSON.stringify([
+      scope, path, cwd, file.dev.toString(), file.ino.toString(), file.size.toString(),
+      file.mtimeNs.toString(), file.ctimeNs.toString(),
+    ])).digest('hex')
+  }
+
+  async discover(signal?: AbortSignal): Promise<CatalogSnapshot> {
+    this.syncConfig()
+    const generation = this.configGeneration
+    this.assertGeneration(generation)
+    signal?.throwIfAborted()
+    const discovery = this.discoverCatalog(false)
+    if (signal) {
+      let stop!: () => void
+      const cancelled = new Promise<never>((_, reject) => {
+        stop = () => reject(createLlmError('Antigravity discovery was cancelled.', 'ACP_CANCELLED'))
+        signal.addEventListener('abort', stop, { once: true })
+        if (signal.aborted) stop()
+      })
+      try {
+        await Promise.race([discovery, cancelled])
+      } finally {
+        signal.removeEventListener('abort', stop)
+      }
+    } else {
+      await discovery
+    }
+    this.assertGeneration(generation)
+    return this.catalog.current()
+  }
+
+  private assertProvider(provider: string): void {
+    if (provider !== PROVIDER_ID) {
+      throw createLlmError('This route is not owned by Antigravity. No prompt was sent.', 'ACP_MODEL_UNAVAILABLE')
+    }
+  }
+
+  override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    this.assertProvider(provider)
+    const { models, supportsImage } = await this.discover()
+    const inputModalities = this.inputModalitiesFor(supportsImage)
+    const stale = this.catalog.status().status === 'stale'
+    return models.map(({ id, name, description }) => ({
+      id,
+      name,
+      description,
+      provider,
+      inputModalities,
+      ...(stale ? { badge: { tone: 'warning', text: { en: 'Cached', zh: '缓存' } } } : {}),
+    }))
+  }
+
+  override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    this.assertProvider(provider)
+    const { models, supportsImage, contextWindow } = await this.discover(signal)
+    const selected = models.find(candidate => candidate.id === model)
+    if (!selected) {
+      throw createLlmError('The selected Antigravity model is not in the catalog. Refresh the catalog and retry.', 'ACP_MODEL_UNAVAILABLE')
+    }
+    return {
+      ...selected,
+      provider,
+      inputModalities: this.inputModalitiesFor(supportsImage),
+      context: { contextWindow },
+    }
+  }
+
+  override async prepareCall(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<PreparedAdapterCall> {
+    this.syncConfig()
+    const generation = this.configGeneration
+    const config = snapshotConfig(this.config)
+    const resolved = await this.resolveModel(provider, model, signal)
+    this.assertGeneration(generation)
+    return {
+      model: resolved,
+      stream: options => {
+        if (options.provider !== provider || options.model !== model) {
+          throw createLlmError('Antigravity prepared a different route. No prompt was sent.', 'ACP_MODEL_UNAVAILABLE')
+        }
+        return this.streamWithConfig(options, config, generation)
+      },
+    }
+  }
+
+  override stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.syncConfig()
+    return this.streamWithConfig(options, snapshotConfig(this.config), this.configGeneration)
+  }
+
+  private async *utility(
+    options: GenerateOptions,
+    config: AntigravityConfig,
+    generation: number,
+  ): AsyncGenerator<StreamChunk> {
+    this.assertGeneration(generation)
+    if (options.purpose === 'session-title' && !config.generateTitle) {
+      throw createLlmError(
+        'Antigravity title generation is disabled. DSH will keep its fallback title or native session_info_update title.',
+        'ACP_TITLE_DISABLED',
+      )
+    }
+    const session = await NativeAcpSession.start({
+      runtime: this.ctx.subprocess,
+      config,
+      cwd: resolveDiscoveryWorkspace(config),
+      signal: options.signal,
+    })
+    try {
+      this.assertGeneration(generation)
+      await session.applySelection(options.model, options.reasoningEffort, options.signal)
+      this.assertGeneration(generation)
+      const prompt = utilityPrompt({
+        system: options.system,
+        messages: options.messages as unknown as readonly DshMessageLike[],
+      })
+      if (Buffer.byteLength(prompt, 'utf8') > config.maxPromptBytes) {
+        throw createLlmError(
+          'The Antigravity utility request is too large. Shorten the conversation or utility input.',
+          'ACP_PROMPT_TOO_LARGE',
+        )
+      }
+      yield* session.prompt(prompt, options.signal, { model: options.model, effort: options.reasoningEffort })
+    } finally {
+      await session.close()
+    }
+  }
+
+  private syncSessionTitle(agent: AdapterAgentLike, sessionId: string, title: string): void {
+    const trimmed = title.trim()
+    if (!trimmed) return
+    try {
+      ;(agent.session as unknown as { append?(type: string, data: unknown): void }).append?.('session/title', {
+        title: trimmed,
+        messageSeqs: [],
+        source: { kind: 'provider', provider: PROVIDER_ID },
+      })
+    } catch {
+      // Ignore if session title event is unavailable in minimal mocks
+    }
+    void this.store.patch(sessionId, { title: trimmed }).catch(() => {})
+  }
+
+  private syncUsageMetadata(sessionId: string, usage: AcpUsageSnapshot): void {
+    if (usage.size > 0) {
+      this.liveContextWindows.set(sessionId, usage.size)
+      void this.store
+        .patch(sessionId, {
+          contextWindow: usage.size,
+          ...(usage.tier ? { tier: usage.tier } : {}),
+        })
+        .catch(() => {})
+    }
+  }
+
+  async *streamWithConfig(
+    options: GenerateOptions,
+    config: AntigravityConfig,
+    generation: number,
+  ): AsyncGenerator<StreamChunk> {
+    this.assertGeneration(generation)
+    this.assertDeployment(config)
+    this.assertProvider(options.provider)
+    if (!isAcpId(options.model)) throw createLlmError('Antigravity requires an exact model ID. No prompt was sent.', 'ACP_MODEL_UNAVAILABLE')
+    if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+
+    if (options.purpose === 'compaction') {
+      throw createLlmError(
+        'Use native Antigravity `/agy-compact` instead of DSH host compaction on Antigravity-bound sessions.',
+        'ACP_UNSUPPORTED_PURPOSE',
+      )
+    }
+    if (options.purpose !== undefined || options.sessionId === undefined) {
+      try {
+        yield* this.utility(options, config, generation)
+      } catch (error) {
+        this.catalog.observeAuthorizationFailure(error)
+        if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+        throw classifyError(error)
+      }
+      return
+    }
+
+    const sessionId = String(options.sessionId)
+    const agent = this.ctx.agents.get(sessionId)
+    if (!agent) {
+      throw createLlmError(
+        'The DSH Session is not active. Reopen it before using Antigravity.',
+        'ACP_SESSION_UNAVAILABLE',
+      )
+    }
+
+    const cwd = this.ctx.workingDirectory.get(agent.session)
+    const messages = options.messages as unknown as readonly DshMessageLike[]
+    const binding = await this.store.get(sessionId)
+    this.assertGeneration(generation)
+
+    if (!binding && messages.filter(isHumanMessage).length !== 1) {
+      throw createLlmError(
+        'An existing DSH Session cannot switch to Antigravity mid-conversation. Start a new Session instead.',
+        'ACP_MODEL_FAMILY_LOCKED',
+      )
+    }
+    if (binding && binding.cwd !== cwd) {
+      throw createLlmError(
+        'The workspace of an Antigravity-bound Session cannot change. Start a new Session in the other directory.',
+        'ACP_WORKSPACE_CHANGED',
+      )
+    }
+
+    // Merge durable forwardedMessageIds + synchronous live steer watermark
+    const forwardedSet = new Set<string>(binding?.forwardedMessageIds ?? [])
+    for (const liveKey of this.liveForwardedIds.get(sessionId) ?? []) {
+      forwardedSet.add(liveKey)
+    }
+
+    const analysis = analyzePendingMessages(messages, forwardedSet, {
+      forwardAgentMessages: config.forwardAgentMessages,
+    })
+    if (analysis.pendingHuman.length === 0) {
+      if (analysis.hasUnforwardedHostContext) {
+        // Pure host context injection without human input: stop cleanly without prompting agy
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      throw createLlmError(
+        'This message was already forwarded to Antigravity. Retry is disabled to avoid duplicate tool execution.',
+        'ACP_DUPLICATE_PROMPT',
+      )
+    }
+
+    const pendingHumanMessages = analysis.pendingHuman.map(entry => agentMessagePrompt(entry.message))
+    const pendingKeys = analysis.pendingHuman.map(entry => entry.key)
+
+    if (this.activePrompts.has(sessionId)) {
+      throw createLlmError('An Antigravity prompt is already running on this session.', 'ACP_CONCURRENT_PROMPT_REJECTED')
+    }
+    this.activePrompts.set(sessionId, 1)
+    this.clearIdleTimer(sessionId)
+    let session = this.sessions.get(sessionId)
+
+    try {
+      if (!session?.process || session.disconnected) {
+        if (session) {
+          this.sessions.delete(sessionId)
+          await session.close()
+        }
+
+        const bridges = this.hooks.createBridges
+          ? await this.hooks.createBridges({ sessionId, agent, config, cwd })
+          : []
+
+        const systemPromptAppend =
+          config.enablePromptAppend && this.hooks.buildSystemPromptAppend
+            ? await this.hooks.buildSystemPromptAppend({ sessionId, agent, config })
+            : undefined
+
+        const extraDirs = [
+          ...config.additionalDirectories,
+          ...(this.sessionAdditionalDirs.get(sessionId) ?? []),
+          ...(binding?.additionalDirectories ?? []),
+        ]
+        const uniqueDirs = [...new Set(extraDirs.map(d => d.trim()).filter(Boolean))]
+
+        const sessionOptions: AcpNewSessionOptions = {
+          ...(systemPromptAppend ? { systemPromptAppend } : {}),
+          ...(uniqueDirs.length > 0 ? { additionalDirectories: uniqueDirs } : {}),
+        }
+
+        const permission = this.effectivePermissionFor(sessionId, agent)
+        try {
+          session = await NativeAcpSession.start({
+            runtime: this.ctx.subprocess,
+            config,
+            agent,
+            approval: this.ctx.get?.('approval') as ApprovalServiceLike | undefined,
+            userQuestions: this.ctx.get?.('userQuestions') as UserQuestionsServiceLike | undefined,
+            permission,
+            resolvePermission: () => this.effectivePermissionFor(sessionId, agent),
+            cwd,
+            signal: options.signal,
+            sessionId: binding?.agySessionId,
+            bridges,
+            sessionOptions,
+            onDisconnect: exitedSession => {
+              if (this.sessions.get(sessionId) === exitedSession) {
+                this.clearIdleTimer(sessionId)
+                this.sessions.delete(sessionId)
+              }
+            },
+            onUsageUpdate: usage => this.syncUsageMetadata(sessionId, usage),
+            onSessionInfoUpdate: info => {
+              if (info.title) this.syncSessionTitle(agent, sessionId, info.title)
+            },
+            onAvailableCommandsUpdate: cmds => this.hooks.onAvailableCommandsUpdate?.(cmds),
+          })
+          this.assertGeneration(generation)
+        } catch (error) {
+          await session?.close()
+          this.catalog.observeAuthorizationFailure(error)
+          if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+          throw classifyError(error)
+        }
+
+        this.touchSession(sessionId, session)
+        this.evictExcessSessions(sessionId)
+      } else {
+        this.touchSession(sessionId, session)
+      }
+
+      // Apply an explicit mode (saved draft intent, DSH override, or the
+      // permission plan for a read-only preset) before this turn runs. This is
+      // what makes a running conversation's mode change take effect next turn.
+      const effectiveForTurn = this.effectivePermissionFor(sessionId, agent)
+      const desiredMode = this.sessionModes.get(sessionId) ?? binding?.mode ?? effectiveForTurn.mode
+      if (desiredMode && desiredMode !== session.confirmedMode) {
+        await session.setMode(desiredMode).catch(() => {})
+      }
+
+      if (hasActiveImages(pendingHumanMessages) && !session.promptCapabilities.image) {
+        throw createLlmError(
+          'This Antigravity CLI version does not support image attachments.',
+          'ACP_IMAGE_UNSUPPORTED',
+        )
+      }
+
+      let promptBlocks
+      try {
+        promptBlocks = await buildPromptBlocks(pendingHumanMessages, {
+          attachments: this.ctx.get?.('attachments') as AttachmentsServiceLike | undefined,
+          imageTarget: ref =>
+            this.imageRequestTarget(
+              options.provider,
+              options.model,
+              ref as unknown as Parameters<LlmAdapter['imageRequestTarget']>[2],
+            ),
+          supportsEmbeddedContext: session.promptCapabilities.embeddedContext,
+          signal: options.signal,
+        })
+      } catch (error) {
+        if (error instanceof LlmError) throw error
+        if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+        throw createLlmError('Could not read an attached file or image from DSH storage.', 'ACP_ATTACHMENT_READ_FAILED')
+      }
+
+      this.assertGeneration(generation)
+      if (!promptBlocks.length) {
+        throw createLlmError('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
+      }
+
+      try {
+        await session.applySelection(options.model, options.reasoningEffort, options.signal)
+        this.assertGeneration(generation)
+
+        // Commit forwardedMessageIds right at dispatch (after all generation & preflight checks pass)
+        const nextForwardedIds = [...new Set([...forwardedSet, ...pendingKeys])]
+        const lastSig = messageSignature(pendingHumanMessages.at(-1)!)
+        const requestedMode = this.sessionModes.get(sessionId) ?? binding?.mode
+        session.assertSelection(options.model, options.reasoningEffort)
+        if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+        const updatedBinding: SessionBinding = {
+          ...(binding ?? {}),
+          agySessionId: session.sessionId,
+          cwd,
+          forwardedMessageIds: nextForwardedIds,
+          lastUserSignature: lastSig,
+          ...(requestedMode ? { mode: requestedMode } : {}),
+          contextWindow: session.contextWindow,
+          ...(session.tier ? { tier: session.tier } : {}),
+          ...(session.title ? { title: session.title } : {}),
+        }
+        await this.store.put(sessionId, updatedBinding)
+        try {
+          this.assertGeneration(generation)
+          session.assertSelection(options.model, options.reasoningEffort)
+          if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+        } catch (error) {
+          // Storage may yield between selection and dispatch. No prompt has been attempted;
+          // remove this turn's staged watermark so a fresh attempt is possible.
+          await this.store.patch(sessionId, {
+            forwardedMessageIds: [...forwardedSet],
+            lastUserSignature: binding?.lastUserSignature,
+          }).catch(() => this.ctx.logger?.warn?.('Could not roll back an unsent Antigravity prompt watermark.'))
+          throw error
+        }
+        for (const k of pendingKeys) this.recordForwardedMessage(sessionId, k, lastSig)
+
+        yield* session.prompt(promptBlocks, options.signal, { model: options.model, effort: options.reasoningEffort })
+      } catch (error) {
+        this.catalog.observeAuthorizationFailure(error)
+        if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
+        throw classifyError(error)
+      }
+    } finally {
+      const remaining = (this.activePrompts.get(sessionId) ?? 1) - 1
+      if (remaining > 0) {
+        this.activePrompts.set(sessionId, remaining)
+      } else {
+        this.activePrompts.delete(sessionId)
+        if (session && this.sessions.get(sessionId) === session) {
+          if (session.disconnected || !session.process) {
+            this.sessions.delete(sessionId)
+          } else {
+            this.touchSession(sessionId, session)
+            this.scheduleIdleEviction(sessionId, session)
+          }
+        }
+        this.evictExcessSessions(sessionId)
+      }
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.configGeneration += 1
+    this.catalog.reset()
+    for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
+    const sessions = [...this.sessions.values()]
+    this.sessions.clear()
+    await Promise.allSettled([...sessions.map(session => session.close()), ...this.retiring])
+    this.retiring.clear()
+    await this.store.close()
+  }
+}

@@ -1,11 +1,5 @@
-node_modules/
-coverage/
-dist/
-*.tgz
+node_modules
+lib/
 *.log
 .DS_Store
-.env
-.env.*
-!.env.example
-.cache/
-tmp/
+coverage/

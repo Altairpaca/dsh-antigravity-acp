@@ -1,0 +1,210 @@
+import type {} from '@deepseek-ai/dsh-session'
+import type { AcpMode } from './constants.ts'
+
+export interface AntigravityToolDiff {
+  readonly path?: string
+  readonly oldText?: string
+  readonly newText?: string
+  readonly unified?: string
+}
+
+export interface AntigravityToolLocation {
+  readonly path: string
+  readonly line?: number
+}
+
+export interface AntigravityToolCallRecord {
+  readonly turn: number
+  readonly step: number
+  readonly toolCallId: string
+  readonly title: string
+  readonly kind: string
+  readonly status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
+  readonly input?: unknown
+  readonly output?: string
+  readonly diff?: AntigravityToolDiff
+  readonly locations?: readonly AntigravityToolLocation[]
+  readonly exitCode?: number
+  readonly error?: string
+  readonly updatedAt: number
+}
+
+export interface AntigravityPlanEntry {
+  readonly id?: string
+  readonly content: string
+  readonly status: 'pending' | 'in_progress' | 'completed'
+  readonly priority?: string
+}
+
+export interface AntigravityPlanRecord {
+  readonly turn: number
+  readonly step: number
+  readonly entries: readonly AntigravityPlanEntry[]
+  readonly markdown?: string
+  readonly updatedAt: number
+}
+
+export interface AntigravitySubagentRecord {
+  readonly turn: number
+  readonly step: number
+  readonly runId: string
+  readonly role?: string
+  readonly route?: string
+  readonly provider?: string
+  readonly mode?: 'one-shot' | 'continuable'
+  readonly status: 'running' | 'completed' | 'failed' | 'aborted'
+  readonly summary?: string
+  readonly error?: string
+  readonly updatedAt: number
+}
+
+export interface AntigravityCommandRecord {
+  readonly turn: number
+  readonly step: number
+  readonly command: string
+  readonly args?: string
+  readonly status: 'running' | 'completed' | 'failed'
+  readonly silent?: boolean
+  readonly summary?: string
+  readonly error?: string
+  readonly updatedAt: number
+}
+
+export interface AcpUsageSnapshot {
+  readonly used: number
+  readonly size: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+  readonly cachedInputTokens?: number
+  readonly tier?: string
+}
+
+export interface AcpAvailableCommand {
+  readonly name: string
+  readonly description?: string
+  readonly inputHint?: string
+}
+
+export interface SubagentRoleRoute {
+  readonly role: string
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+  readonly description?: string
+}
+
+export interface PromptAppendSectionPreview {
+  readonly name: string
+  readonly included: boolean
+  readonly reason: string
+  readonly charCount: number
+  readonly preview: string
+}
+
+export interface PromptAppendPreview {
+  readonly presetId: string | null
+  readonly appendText: string
+  readonly totalChars: number
+  readonly sections: readonly PromptAppendSectionPreview[]
+}
+
+export interface McpGatewayToolInfo {
+  readonly name: string
+  readonly source: string
+  readonly description: string
+  readonly access: 'read' | 'write'
+  readonly enabledByDefault: boolean
+  readonly selected: boolean
+  readonly requiresApproval: boolean
+}
+
+export interface McpGatewaySelection {
+  readonly enabledTools: readonly string[]
+  readonly allowWriteTools: boolean
+  readonly enabledPlugins: readonly string[]
+}
+
+export interface SessionBinding {
+  readonly agySessionId: string
+  readonly cwd: string
+  readonly forwardedMessageIds: readonly string[]
+  readonly lastUserSignature?: string
+  readonly mode?: AcpMode
+  readonly title?: string
+  readonly contextWindow?: number
+  readonly tier?: string
+  readonly additionalDirectories?: readonly string[]
+  readonly parentAgySessionId?: string
+}
+
+declare module '@deepseek-ai/dsh-session' {
+  interface PluginRecordMap {
+    'plugin:antigravity/tool-call': AntigravityToolCallRecord
+    'plugin:antigravity/plan': AntigravityPlanRecord
+    'plugin:antigravity/subagent': AntigravitySubagentRecord
+    'plugin:antigravity/command': AntigravityCommandRecord
+  }
+}
+
+/** DSH-owned permission knobs sampled from the current conversation. */
+export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+export type ApprovalPolicy = 'ask' | 'never'
+export type PermissionApproval = 'dsh' | 'allow' | 'deny'
+
+export interface DshPermissionSnapshot {
+  readonly available: boolean
+  readonly preset: string | null
+  readonly sandbox: SandboxMode | null
+  readonly approval: ApprovalPolicy | null
+}
+
+/** One resolved permission plan for an AGY conversation. */
+export interface EffectivePermission {
+  readonly source: 'dsh' | 'manual'
+  /** Whether the agy process receives `--sandbox`. */
+  readonly sandbox: boolean
+  /** Whether ACP tool requests are answered without asking (and `--dangerously-skip-permissions`). */
+  readonly autoApproveTools: boolean
+  /** How ACP `session/request_permission` is answered. */
+  readonly approval: PermissionApproval
+  /** ACP mode the conversation starts in. */
+  readonly mode: AcpMode
+  readonly reasons: readonly string[]
+}
+
+/** Per-conversation override selected inside an Antigravity conversation. */
+export interface SessionPermissionOverride {
+  readonly sandbox?: boolean
+  readonly autoApproveTools?: boolean
+  readonly approval?: PermissionApproval
+  readonly mode?: AcpMode
+}
+
+export interface PermissionStatus {
+  readonly sessionId: string
+  readonly dsh: DshPermissionSnapshot
+  readonly effective: EffectivePermission
+  /** Launch flags of the process currently backing the conversation, when any. */
+  readonly live: { readonly sandbox: boolean; readonly autoApproveTools: boolean } | null
+  readonly override: SessionPermissionOverride | null
+  /** True when the live process flags no longer match the resolved plan. */
+  readonly stale: boolean
+  readonly running: boolean
+}
+
+export interface AntigravityModelInfo {
+  readonly id: string
+  readonly name: string
+}
+
+export interface DshProviderModels {
+  readonly provider: string
+  readonly name: string
+  readonly models: readonly AntigravityModelInfo[]
+}
+
+/** Model directories used by the subagent checkbox editors. */
+export interface SubagentModelCatalog {
+  readonly agy: readonly AntigravityModelInfo[]
+  readonly dsh: readonly DshProviderModels[]
+}
