@@ -49,15 +49,16 @@ All fields are editable through `configForms.get('antigravity')`.
 | bridgeAllowedRoutes | route-list (checkbox list of DSH provider/model) | next-conversation | models AGY may call through the DSH bridge |
 | subagentRoute | text | next-conversation | legacy default bridge route (advanced) |
 | subagentRoleRoutes | role-map | next-conversation | explicit role→route map (advanced) |
-| requestTimeoutMs | number | next-turn | ACP init/discovery timeout |
-| stopGraceMs | number | next-turn | subprocess stop grace |
-| contextWindow | number | next-turn | advertised context window |
+| requestTimeoutMs | number | next-conversation | ACP process/discovery timeout |
+| stopGraceMs | number | next-conversation | subprocess stop grace |
+| contextWindow | number | next-conversation | advertised context window |
 | maxPromptBytes | number | next-turn | prompt size cap |
 | sessionIdleTtlMs | number | next-turn | idle ACP session TTL |
 | maxCachedSessions | number | next-turn | live ACP session LRU cap |
 | allowNonLocalhost | checkbox | next-conversation | allow non-loopback deployment |
-| generateTitle | checkbox | next-conversation | model-generated titles |
+| generateTitle | checkbox | next-turn | model-generated titles (per utility call) |
 | showToolUpdates | checkbox | next-turn | compact tool/plan progress |
+| forwardAgentMessages | checkbox | next-turn | forward DSH agent/team messages as user prompts (opt-in) |
 
 ### Permission semantics
 
