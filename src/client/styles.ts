@@ -183,14 +183,17 @@ const CSS_TEXT = `
 }
 .agy-settings button[role='tab'] {
   flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 3px;
   white-space: nowrap;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
+  font: inherit;
 }
-.agy-settings button[aria-selected='true'] { border-bottom-color: currentColor; color: var(--dsw-alias-label-primary); font-weight: 600; }
+.agy-settings button[role='tab'][aria-selected='true'] { border-bottom-color: currentColor; color: var(--dsw-alias-label-primary); font-weight: 600; }
 .agy-settings-box {
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-md, 12px);
@@ -203,7 +206,7 @@ const CSS_TEXT = `
 .agy-settings-field > span { min-width: 0; }
 .agy-settings-field small, .agy-settings-tool-list small { display: block; }
 .agy-settings-field > input { flex: 1 1 11em; max-width: 18em; }
-.agy-settings :is(button, select, input:not([type='checkbox'])) {
+.agy-settings :is(button:not([role='tab']), select, input:not([type='checkbox'])) {
   box-sizing: border-box;
   min-height: 32px;
   min-width: 0;
