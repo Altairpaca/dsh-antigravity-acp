@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { AcpProcess, acpArguments, buildAntigravitySessionMeta } from '../src/host/acp-process.ts'
 import { BindingStore, MemoryBindingStore } from '../src/host/binding-store.ts'
@@ -66,6 +67,15 @@ describe('P0: Baseline scaffold, config, ID tracking, and mock ACP server', () =
     })
   })
 
+
+
+  it('keeps the ACP client version in sync with package.json for npm publishing', async () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+    const source = readFileSync(new URL('../src/host/acp-process.ts', import.meta.url), 'utf8')
+    const match = source.match(/const PACKAGE_VERSION = '([^']+)'/)
+    assert.ok(match, 'PACKAGE_VERSION must be declared')
+    assert.equal(match![1], pkg.version, 'update PACKAGE_VERSION when bumping the package version')
+  })
 
   it('opens the DSH storage domain with valueSchema so stored bindings load', async () => {
     const record = {

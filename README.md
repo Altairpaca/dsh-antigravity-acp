@@ -5,6 +5,20 @@ Independent, full-featured Antigravity ACP plugin for [DeepSeek Harness (DSH)](h
 > **Independent Evolution & Attribution**
 > This repository evolves independently from [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT). Original MIT copyright notices are preserved in [LICENSE](./LICENSE).
 
+## Install
+
+Requirements: DSH `0.2.2-rc.5+`, Node.js `>=22.19`, and the official Antigravity CLI (`agy`, `1.5.25+` recommended) signed in once outside DSH.
+
+```sh
+# DSH Web
+dsh plugin --profile web add @altairpaca/dsh-antigravity
+
+# DSH Desktop
+dsh plugin --profile desktop add @altairpaca/dsh-antigravity
+```
+
+After installing, check **Settings → Antigravity ACP** for the connection and model catalog, then pick an Antigravity model in a **new conversation**. The npm tarball ships built artifacts; installing from the Git URL requires `npm install && npm run build` first.
+
 ## Web settings and when they apply
 
 **Antigravity ACP** in Settings has five sections: Connection & models, Defaults, Current session, Subagents, and Advanced & diagnostics. Every ACP-related profile setting is editable here, and none of them depends on the current conversation having selected an Antigravity model.

@@ -5,6 +5,20 @@
 > **独立演进与版权声明**
 > 本仓库基于 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT 协议）的设计基线重构并独立演进，原上游 MIT 版权声明完整保留于 [LICENSE](./LICENSE)。
 
+## 安装
+
+环境要求：DSH `0.2.2-rc.5+`、Node.js `>=22.19`，以及已安装并完成登录的官方 Antigravity CLI（`agy`，建议 `1.5.25+`）。
+
+```sh
+# DSH Web
+dsh plugin --profile web add @altairpaca/dsh-antigravity
+
+# DSH Desktop
+dsh plugin --profile desktop add @altairpaca/dsh-antigravity
+```
+
+安装后在 **设置 → Antigravity ACP** 检查连接与模型，再在**新对话**的模型选择器里选择 Antigravity。npm 包已包含构建产物；本仓库源码安装（Git URL）需要先执行 `npm install && npm run build`。
+
 ## Web 设置与生效时机
 
 设置侧栏的 **Antigravity ACP** 分为连接与模型、默认行为、当前会话、子代理、高级与诊断五个分区。**所有 ACP 相关配置都在这里显式可编辑**，不依赖当前对话是否选中了 Antigravity 模型。
