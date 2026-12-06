@@ -903,15 +903,19 @@ export class AntigravityAdapter extends LlmAdapter {
           throw classifyError(error)
         }
 
-        const desiredMode = this.sessionModes.get(sessionId) ?? binding?.mode
-        if (desiredMode && desiredMode !== session.confirmedMode) {
-          await session.setMode(desiredMode).catch(() => {})
-        }
-
         this.touchSession(sessionId, session)
         this.evictExcessSessions(sessionId)
       } else {
         this.touchSession(sessionId, session)
+      }
+
+      // Apply an explicit mode (saved draft intent, DSH override, or the
+      // permission plan for a read-only preset) before this turn runs. This is
+      // what makes a running conversation's mode change take effect next turn.
+      const effectiveForTurn = this.effectivePermissionFor(sessionId, agent)
+      const desiredMode = this.sessionModes.get(sessionId) ?? binding?.mode ?? effectiveForTurn.mode
+      if (desiredMode && desiredMode !== session.confirmedMode) {
+        await session.setMode(desiredMode).catch(() => {})
       }
 
       if (hasActiveImages(pendingHumanMessages) && !session.promptCapabilities.image) {
