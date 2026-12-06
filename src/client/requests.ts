@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react'
 import { ACP_MODES, type AcpMode } from '../shared/constants.ts'
+import type {
+  AntigravityModelInfo,
+  DshProviderModels,
+  EffectivePermission,
+  PermissionApproval,
+  PermissionStatus,
+  SessionPermissionOverride,
+  SubagentModelCatalog,
+} from '../shared/types.ts'
 import type { McpGatewaySelection, McpGatewayToolInfo, PromptAppendPreview } from '../shared/types.ts'
 
 export function record(value: unknown): value is Record<string, unknown> {
@@ -120,4 +129,75 @@ export function decodePreview(v: unknown): PromptAppendPreview {
     throw new Error('Invalid prompt preview')
   }
   return { presetId: v.presetId, appendText: v.appendText, totalChars: v.totalChars, sections: v.sections }
+}
+
+const SANDBOX_MODES = ['read-only', 'workspace-write', 'danger-full-access'] as const
+const APPROVAL_POLICIES = ['ask', 'never'] as const
+const PERMISSION_ANSWERS = ['dsh', 'allow', 'deny'] as const
+
+export interface ModelsCatalog extends SubagentModelCatalog {}
+
+function isSandboxMode(value: unknown): value is typeof SANDBOX_MODES[number] {
+  return SANDBOX_MODES.some(mode => mode === value)
+}
+function isApprovalPolicy(value: unknown): value is typeof APPROVAL_POLICIES[number] {
+  return APPROVAL_POLICIES.some(policy => policy === value)
+}
+function isPermissionAnswer(value: unknown): value is PermissionApproval {
+  return PERMISSION_ANSWERS.some(answer => answer === value)
+}
+function isModelInfo(value: unknown): value is AntigravityModelInfo {
+  return record(value) && typeof value.id === 'string' && !!value.id && typeof value.name === 'string'
+}
+
+/** GET /models: live AGY models plus the DSH providers a subagent route may target. */
+export function decodeModels(v: unknown): ModelsCatalog {
+  if (!record(v) || !Array.isArray(v.agy) || !v.agy.every(isModelInfo) || !Array.isArray(v.dsh)) {
+    throw new Error('Invalid model catalog')
+  }
+  const dsh: DshProviderModels[] = v.dsh.map(provider => {
+    if (!record(provider) || typeof provider.provider !== 'string' || !provider.provider
+      || typeof provider.name !== 'string' || !Array.isArray(provider.models) || !provider.models.every(isModelInfo)) {
+      throw new Error('Invalid model catalog')
+    }
+    return { provider: provider.provider, name: provider.name, models: provider.models }
+  })
+  return { agy: v.agy, dsh }
+}
+
+function isOverride(value: unknown): value is SessionPermissionOverride | null {
+  if (value === null) return true
+  if (!record(value)) return false
+  const known = new Set(['sandbox', 'autoApproveTools', 'approval', 'mode'])
+  if (Object.keys(value).some(key => !known.has(key))) return false
+  return (value.sandbox === undefined || typeof value.sandbox === 'boolean')
+    && (value.autoApproveTools === undefined || typeof value.autoApproveTools === 'boolean')
+    && (value.approval === undefined || isPermissionAnswer(value.approval))
+    && (value.mode === undefined || isMode(value.mode))
+}
+
+/**
+ * GET/POST /permission: the DSH knobs of one conversation, the resolved AGY
+ * plan, the launch flags of a live process, and any per-conversation override.
+ */
+export function decodePermission(v: unknown): PermissionStatus {
+  if (!record(v) || typeof v.sessionId !== 'string' || !record(v.dsh) || !record(v.effective)
+    || !(v.live === null || (record(v.live) && typeof v.live.sandbox === 'boolean'
+      && typeof v.live.autoApproveTools === 'boolean'))
+    || !isOverride(v.override) || typeof v.stale !== 'boolean' || typeof v.running !== 'boolean') {
+    throw new Error('Invalid permission status')
+  }
+  const dsh = v.dsh
+  if (typeof dsh.available !== 'boolean' || !(dsh.preset === null || typeof dsh.preset === 'string')
+    || !(dsh.sandbox === null || isSandboxMode(dsh.sandbox))
+    || !(dsh.approval === null || isApprovalPolicy(dsh.approval))) {
+    throw new Error('Invalid DSH permission snapshot')
+  }
+  const effective = v.effective
+  if ((effective.source !== 'dsh' && effective.source !== 'manual') || typeof effective.sandbox !== 'boolean'
+    || typeof effective.autoApproveTools !== 'boolean' || !isPermissionAnswer(effective.approval)
+    || !isMode(effective.mode) || !strings(effective.reasons)) {
+    throw new Error('Invalid effective permission')
+  }
+  return v as unknown as PermissionStatus & { effective: EffectivePermission }
 }

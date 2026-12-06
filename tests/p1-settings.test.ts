@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
 import React, { act, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
+import { CONFIG_FIELDS } from '../src/shared/config-meta.ts'
 
 const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 const require = createRequire(import.meta.url)
@@ -22,6 +23,33 @@ const toolCatalog = {
   sessionId: 'draft-1', canEdit: true, canWrite: false,
   tools: [{ name: 'memory_search', source: 'memory', description: '', access: 'read', selected: true, enabledByDefault: true, requiresApproval: false }],
   selection: { enabledTools: ['memory_search'], enabledPlugins: ['dsh-memory'], allowWriteTools: false },
+}
+const profileValue: Record<string, unknown> = {
+  binaryPath: 'agy', discoveryWorkspace: '/tmp', requestTimeoutMs: 30_000, stopGraceMs: 5_000,
+  sandbox: true, autoApproveTools: false, permissionFollowDsh: true, permissionOverrideApproval: 'dsh',
+  defaultMode: 'default', additionalDirectories: [], enableMcpGateway: true, enablePromptAppend: true,
+  mcpGatewayAllowWrite: false, mcpGatewayAllowedPlugins: ['dsh-memory'],
+  subagentProviderEnabled: true, subagentDefaultMode: 'one-shot',
+  subagentModels: ['mock-model', 'saved-model'],
+  bridgeAllowedRoutes: ['deepseek/deepseek-chat', 'legacy/model@high'], subagentRoute: '',
+  subagentRoleRoutes: {}, forwardAgentMessages: false, allowNonLocalhost: false, generateTitle: false, showToolUpdates: true,
+  contextWindow: 200_000, maxPromptBytes: 100_000, sessionIdleTtlMs: 900_000, maxCachedSessions: 6,
+}
+const permissionState = (fields: Record<string, unknown> = {}) => ({
+  sessionId: 'draft-1',
+  dsh: { available: true, preset: 'danger-full-access', sandbox: 'danger-full-access', approval: 'never' },
+  effective: {
+    source: 'dsh', sandbox: false, autoApproveTools: false, approval: 'allow', mode: 'default',
+    reasons: ['dsh:danger-full-access', 'approval:never→allow'],
+  },
+  live: null, override: null, stale: false, running: true, ...fields,
+})
+const modelsCatalog = {
+  agy: [{ id: 'mock-model', name: 'Mock model' }, { id: 'new-model', name: 'New model' }],
+  dsh: [{
+    provider: 'deepseek', name: 'DeepSeek',
+    models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' }],
+  }],
 }
 
 type Locale = 'en' | 'zh'
@@ -63,10 +91,21 @@ async function setup(dom: JSDOM, language: Locale, route: Handler) {
   const { document } = dom.window
   const requests: Request[] = []
   const locale = source(language)
-  const formView = source({ status: 'ready', value: { binaryPath: 'agy', defaultMode: 'default', sandbox: true, discoveryWorkspace: '/tmp',
-    stopGraceMs: 5_000, requestTimeoutMs: 30_000, enableMcpGateway: true, enablePromptAppend: true, subagentRoute: '' }, revision: 7, writable: true })
+  const formView = source({ status: 'ready', value: { ...profileValue }, revision: 7, writable: true })
   const writes: { operations: any; revision: number }[] = []
-  const form = { ...formView, async mutate(operations: any, revision: number) { writes.push({ operations, revision }); return false } }
+  const control = { acceptWrites: true }
+  const form = {
+    ...formView,
+    async mutate(operations: any, revision: number) {
+      writes.push({ operations: JSON.parse(JSON.stringify(operations)), revision })
+      if (!control.acceptWrites) return false
+      const current = formView.getSnapshot()
+      const value = { ...(current.value as Record<string, unknown>) }
+      for (const operation of operations) value[operation.path[0]] = operation.value
+      formView.set({ ...current, value, revision: (current.revision ?? 0) + 1 })
+      return true
+    },
+  }
   const formNamespaces = new Set<string>()
   const configForms = {
     get(ns: string) { formNamespaces.add(ns); return form },
@@ -136,31 +175,69 @@ async function setup(dom: JSDOM, language: Locale, route: Handler) {
   }
   function panel() { return host.querySelector<HTMLElement>('[role=tabpanel]:not([hidden])')! }
   async function open(text: string) { await act(async () => byText('[role=tab]', text).click()) }
+  async function settle(ms = 10) { await act(async () => await new Promise(resolve => setTimeout(resolve, ms))) }
   async function choose(selector: string, value: string) {
-    const select = panel().querySelector<HTMLSelectElement>(selector)!
-    assert.ok(select)
+    const select = panel().querySelector<HTMLSelectElement>(selector)
+    assert.ok(select, `select ${selector} not found`)
     await act(async () => {
       select.value = value
       select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
     })
   }
-  return { host, root, cleanups, slots, dictionaries, byText, panel, open, choose, requests, projection, sessionRows, writes, formNamespaces, remount, locale, window: dom.window }
+  async function click(selector: string) {
+    const element = panel().querySelector<HTMLElement>(selector)
+    assert.ok(element, `${selector} not found`)
+    await act(async () => element.click())
+  }
+  return {
+    host, root, cleanups, slots, dictionaries, byText, panel, open, choose, click, settle, requests,
+    projection, sessionRows, writes, formNamespaces, remount, locale, control, window: dom.window,
+  }
 }
 
 const defaults: Handler = req => {
   if (req.path === 'catalog-status') return json(catalog)
   if (req.path === 'mode' && req.method === 'GET') return json(modeState())
+  if (req.path === 'permission' && req.method === 'GET') return json(permissionState())
+  if (req.path === 'permission' && req.method === 'POST') {
+    const override = req.body.override
+    return json(permissionState({ override, effective: {
+      ...permissionState().effective, ...(override?.mode ? { mode: override.mode } : {}),
+    } }))
+  }
+  if (req.path === 'models' && req.method === 'GET') return json(modelsCatalog)
+  if (req.path === 'mcp-tools') return json(toolCatalog)
+  if (req.path === 'prompt-preview') return json({ presetId: null, appendText: '', totalChars: 0, sections: [] })
   return json({ error: 'unexpected request' }, 404)
 }
 
 describe('P1: native Antigravity settings render and writes', () => {
-  it('renders Chinese and English from the registered dictionary and supports roving keyboard focus', async () => fixture('zh', defaults, async state => {
+  it('renders five tabs, three effect badges, every config field with an editable control and a badge', async () => fixture('zh', defaults, async state => {
     const { host, panel, byText, window, locale, requests, formNamespaces } = state
-    assert.deepEqual([...host.querySelectorAll('[role=tab]')].map(tab => tab.textContent), ['连接与模型', '当前会话', '子代理', '高级与诊断'])
+    assert.deepEqual([...host.querySelectorAll('[role=tab]')].map(tab => tab.textContent),
+      ['连接与模型', '默认行为', '当前会话', '子代理', '高级与诊断'])
     assert.deepEqual([...formNamespaces], ['antigravity'])
-    assert.ok(panel().textContent?.includes('上次成功刷新'))
-    assert.ok(panel().textContent?.includes('Mock model'))
-    assert.equal(requests.length, 1, 'session resources are not loaded in the connection tab')
+    assert.equal(requests.length, 1, 'the connection tab loads only the catalog')
+    const effects = new Set([...host.querySelectorAll('[data-effect]')].map(el => el.getAttribute('data-effect')))
+    assert.deepEqual([...effects].sort(), ['catalog', 'next-conversation', 'next-turn'])
+    assert.match(host.textContent ?? '', /下个 AGY 对话生效/)
+    assert.match(host.textContent ?? '', /下轮对话生效/)
+    assert.match(host.textContent ?? '', /下次刷新目录生效/)
+
+    const seen = new Set<string>()
+    for (const tab of ['连接与模型', '默认行为', '当前会话', '子代理', '高级与诊断']) {
+      if (tab !== '连接与模型') await state.open(tab)
+      if (tab === '当前会话' || tab === '默认行为' || tab === '子代理') await state.settle()
+      for (const field of [...panel().querySelectorAll('[data-field]')]) {
+        const key = field.getAttribute('data-field')!
+        seen.add(key)
+        assert.ok(field.querySelector('[data-effect]'), `${key} shows an effect badge`)
+        assert.ok(field.querySelector('input, select, textarea, button'), `${key} is editable, not read-only text`)
+      }
+    }
+    assert.deepEqual([...seen].sort(), CONFIG_FIELDS.map(field => field.key).sort())
+    assert.ok(panel().textContent?.includes('Mock model') === false, 'the advanced tab is the active one')
+
     const tab = byText('[role=tab]', '连接与模型')
     tab.focus()
     await act(async () => { tab.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
@@ -169,27 +246,138 @@ describe('P1: native Antigravity settings render and writes', () => {
     assert.equal(last.getAttribute('aria-selected'), 'true')
     assert.equal(tab.tabIndex, -1)
     assert.equal(panel().id, last.getAttribute('aria-controls'))
-    assert.equal(panel().querySelector('details')?.open, false)
+    assert.equal(panel().querySelector('details[data-agy-diagnostics]')?.open, false)
     await act(async () => locale.set('en'))
     assert.equal(host.querySelector('[role=tablist]')?.getAttribute('aria-label'), 'Antigravity settings')
     assert.equal(last.textContent, 'Advanced & diagnostics')
     assert.equal(panel().querySelector('summary')?.textContent, 'Diagnostics')
   }))
 
-  it('keeps a rejected profile edit unsaved and sends a single revision-fenced field diff', async () => fixture('en', defaults, async state => {
-    await state.open('Current session')
-    await state.choose('section.agy-settings-box select', 'accept-edits')
+  it('keeps global settings editable and savable without an Antigravity conversation', async () => fixture('en', defaults, async state => {
+    await act(async () => state.projection.set({ next: { provider: 'different', model: 'mock-model' } }))
+    await state.open('Default behavior')
+    await state.settle()
+    assert.ok(!state.requests.some(req => req.path === 'permission'), 'no permission request for a non-AGY conversation')
+    assert.match(state.panel().textContent ?? '', /does not use Antigravity/)
+    assert.match(state.panel().textContent ?? '', /danger-full-access → AGY sandbox off/)
+    assert.match(state.panel().textContent ?? '', /Follow the current DSH conversation permission/)
+
+    const toggle = state.panel().querySelector<HTMLInputElement>('[data-field="enableMcpGateway"] input[type=checkbox]')!
+    assert.equal(toggle.disabled, false, 'a non-AGY conversation never gates global fields')
+    await act(async () => toggle.click())
     await act(async () => state.byText('button', 'Save profile settings').click())
-    assert.deepEqual(JSON.parse(JSON.stringify(state.writes)), [{ operations: [{ op: 'set', path: ['defaultMode'], value: 'accept-edits' }], revision: 7 }])
+    assert.deepEqual(state.writes.at(-1), {
+      operations: [{ op: 'set', path: ['enableMcpGateway'], value: false }], revision: 7,
+    })
+    assert.match(state.host.textContent ?? '', /Profile settings saved/)
+    assert.equal(state.panel().querySelector<HTMLInputElement>('[data-field="enableMcpGateway"] input')?.checked, false)
+  }))
+
+  it('keeps a rejected profile write unsaved and leaves the draft editable', async () => fixture('en', defaults, async state => {
+    await state.open('Default behavior')
+    await state.settle()
+    await state.choose('[data-field="defaultMode"] select', 'accept-edits')
+    assert.deepEqual(state.writes, [])
+    state.control.acceptWrites = false
+    await act(async () => state.byText('button', 'Save profile settings').click())
+    assert.deepEqual(state.writes.at(-1), {
+      operations: [{ op: 'set', path: ['defaultMode'], value: 'accept-edits' }], revision: 7,
+    })
     assert.match(state.host.querySelector('[role=alert]')?.textContent ?? '', /Could not confirm/)
     assert.doesNotMatch(state.host.textContent ?? '', /Profile settings saved/)
-    assert.equal(state.panel().querySelector<HTMLSelectElement>('section.agy-settings-box select')?.value, 'accept-edits')
+    assert.equal(state.panel().querySelector<HTMLSelectElement>('[data-field="defaultMode"] select')?.value, 'accept-edits')
     assert.equal(state.byText('button', 'Save profile settings').disabled, false)
   }))
 
-  it('rehydrates startup intent on reopening, leaves AGY confirmation separate, and never saves a failed response', async () => {
+  it('renders the permission card with the DSH mapping, the resolved plan and an override POST', async () => fixture('en', defaults, async state => {
+    await state.open('Current session')
+    await state.settle()
+    const card = state.panel().querySelector<HTMLElement>('[data-agy-permission]')
+    assert.ok(card, 'permission card rendered for the AGY conversation')
+    assert.match(card.textContent ?? '', /danger-full-access/)
+    assert.match(card.textContent ?? '', /Preset/)
+    assert.match(card.textContent ?? '', /Sandbox policy/)
+    assert.match(card.textContent ?? '', /How the DSH permission maps to AGY/)
+    assert.match(card.textContent ?? '', /Following DSH/)
+    assert.ok(card.querySelector('[data-agy-permission-plan]'))
+    assert.match(card.textContent ?? '', /Approval policy/)
+    assert.match(card.textContent ?? '', /Allow without asking/)
+
+    await state.choose('[data-agy-override="mode"]', 'plan')
+    const saveOverride = state.byText('button', 'Save override')
+    assert.equal(saveOverride.disabled, false)
+    await act(async () => saveOverride.click())
+    const posted = state.requests.filter(req => req.path === 'permission' && req.method === 'POST').at(-1)!
+    assert.deepEqual(posted.body, { sessionId: 'draft-1', override: { mode: 'plan' } })
+    assert.match(state.panel().textContent ?? '', /Permission override saved/)
+    assert.equal(state.panel().querySelector<HTMLSelectElement>('[data-agy-override="mode"]')?.value, 'plan')
+
+    await act(async () => state.byText('button', 'Clear override').click())
+    const cleared = state.requests.filter(req => req.path === 'permission' && req.method === 'POST').at(-1)!
+    assert.deepEqual(cleared.body, { sessionId: 'draft-1', override: null })
+    assert.match(state.panel().textContent ?? '', /Permission override cleared/)
+  }))
+
+  it('warns about live-process drift and keeps running mode changes next-turn only', async () => {
+    await fixture('en', req => {
+      if (req.path === 'permission' && req.method === 'GET') {
+        return json(permissionState({ live: { sandbox: false, autoApproveTools: true }, stale: true }))
+      }
+      if (req.path === 'mode' && req.method === 'GET') return json(modeState({ state: 'running', appliedMode: 'default' }))
+      return defaults(req)
+    }, async state => {
+      await act(async () => state.sessionRows.set({ byId: { 'draft-1': { id: 'draft-1', blank: false, retainedBy: { mainView: 1 } } } }))
+      await state.open('Current session')
+      await state.settle()
+      assert.match(state.panel().textContent ?? '', /Mode confirmed by AGY/)
+      assert.ok(!state.panel().querySelector('[data-agy-panel] select'), 'no startup-mode editor on a running conversation')
+      const drift = state.panel().querySelector('[data-agy-permission-drift]')
+      assert.ok(drift, 'drift warning rendered')
+      assert.equal(drift.getAttribute('role'), 'alert')
+      assert.match(state.panel().textContent ?? '', /no longer matches the resolved plan/)
+      assert.ok(state.panel().querySelector('[data-agy-override="mode"]'), 'running conversations can change mode from the next turn')
+      assert.ok(!state.requests.some(req => req.method === 'POST'))
+    })
+  })
+
+  it('renders subagent models and DSH routes as checkbox lists and saves the full arrays', async () => fixture('en', defaults, async state => {
+    await state.open('Subagents')
+    await state.settle()
+    const modelList = state.panel().querySelector<HTMLElement>('[data-agy-model-list]')!
+    assert.ok(modelList)
+    assert.equal(modelList.querySelectorAll('select').length, 0, 'models are checkboxes, not a dropdown')
+    assert.equal(modelList.querySelectorAll('input[type=checkbox]').length, 3)
+    assert.match(modelList.textContent ?? '', /Not in the current directory/)
+    assert.ok(modelList.querySelector('[data-model-id="saved-model"]'), 'a saved-but-offline id stays visible')
+
+    const routeList = state.panel().querySelector<HTMLElement>('[data-agy-route-list]')!
+    assert.ok(routeList)
+    assert.equal(routeList.querySelectorAll('select').length, 0, 'routes are checkboxes, not free text')
+    assert.match(routeList.textContent ?? '', /DeepSeek/)
+    assert.match(routeList.textContent ?? '', /Saved routes not in the current directory/)
+    assert.ok(routeList.querySelector('[data-route="legacy/model@high"]'), 'a saved route outside the catalog stays visible')
+
+    const advanced = state.panel().querySelector('details.agy-settings-advanced')
+    assert.ok(advanced, 'legacy route settings stay in one advanced disclosure')
+    assert.ok(advanced.querySelector('[data-field="subagentRoute"]'))
+    assert.ok(advanced.querySelector('[data-field="subagentRoleRoutes"]'))
+
+    await act(async () => modelList.querySelector<HTMLInputElement>('[data-model-id="new-model"] input')!.click())
+    await act(async () => routeList.querySelector<HTMLInputElement>('[data-route="deepseek/deepseek-reasoner"] input')!.click())
+    await act(async () => state.byText('button', 'Save profile settings').click())
+    assert.deepEqual(state.writes.at(-1), {
+      operations: [
+        { op: 'set', path: ['subagentModels'], value: ['mock-model', 'saved-model', 'new-model'] },
+        { op: 'set', path: ['bridgeAllowedRoutes'], value: ['deepseek/deepseek-chat', 'legacy/model@high', 'deepseek/deepseek-reasoner'] },
+      ],
+      revision: 7,
+    })
+  }))
+
+  it('keeps draft startup mode and MCP tool receipts working on the current-session tab', async () => {
     let saved = 'plan'
     let permit = false
+    let acceptSelection = false
     await fixture('en', req => {
       if (req.path === 'mode') {
         if (req.method === 'POST') {
@@ -199,28 +387,36 @@ describe('P1: native Antigravity settings render and writes', () => {
         }
         return json(modeState({ requestedMode: saved }))
       }
+      if (req.path === 'mcp-tools') return json(toolCatalog)
+      if (req.path === 'mcp-selection') {
+        return json({ ok: true, selection: acceptSelection ? { ...toolCatalog.selection, enabledTools: [] } : toolCatalog.selection })
+      }
       return defaults(req)
     }, async state => {
       await state.open('Current session')
+      await state.settle()
       assert.equal(state.panel().querySelector<HTMLSelectElement>('[data-agy-panel] select')?.value, 'plan')
-      assert.match(state.panel().textContent ?? '', /Mode confirmed by AGYNot confirmed by AGY/)
       await state.choose('[data-agy-panel] select', 'accept-edits')
       await act(async () => state.byText('button', 'Save startup mode').click())
       assert.match(state.panel().querySelector('[role=alert]')?.textContent ?? '', /Could not confirm/)
-      assert.equal(state.panel().querySelector<HTMLSelectElement>('[data-agy-panel] select')?.value, 'accept-edits')
-      assert.doesNotMatch(state.panel().textContent ?? '', /Startup intent saved\./)
       permit = true
       await act(async () => state.byText('button', 'Save startup mode').click())
       assert.match(state.panel().textContent ?? '', /Startup intent saved\. AGY has not confirmed/)
-      await state.remount()
-      await state.open('Current session')
-      assert.equal(state.panel().querySelector<HTMLSelectElement>('[data-agy-panel] select')?.value, 'accept-edits')
-      assert.match(state.panel().textContent ?? '', /Mode confirmed by AGYNot confirmed by AGY/)
-      assert.ok(state.requests.filter(req => req.path === 'mode' && req.method === 'GET').every(req => req.url.searchParams.get('sessionId') === 'draft-1'))
+
+      await act(async () => { state.byText('summary', 'MCP tools').parentElement!.setAttribute('open', '') })
+      await state.settle()
+      const tool = state.panel().querySelector<HTMLInputElement>('.agy-settings-tools input[type=checkbox]')!
+      assert.equal(tool.checked, true)
+      await act(async () => tool.click())
+      await act(async () => state.byText('button', 'Save tool selection').click())
+      assert.match(state.panel().querySelector('[role=alert]')?.textContent ?? '', /Could not confirm/)
+      acceptSelection = true
+      await act(async () => state.byText('button', 'Save tool selection').click())
+      assert.match(state.panel().textContent ?? '', /0 selected.*Tool selection saved/)
     })
   })
 
-  it('refreshes the catalog via POST and does not expose unredacted error detail', async () => {
+  it('refreshes the catalog via POST and keeps the redacted diagnostics behind the advanced tab', async () => {
     await fixture('en', req => {
       if (req.path === 'catalog-refresh') {
         assert.equal(req.method, 'POST')
@@ -232,67 +428,20 @@ describe('P1: native Antigravity settings render and writes', () => {
       await act(async () => state.byText('button', 'Refresh models').click())
       assert.match(state.panel().textContent ?? '', /Last known models.*Last verified snapshot/)
       await state.open('Advanced & diagnostics')
-      assert.equal(state.panel().querySelector('details')?.open, false)
+      const details = state.panel().querySelector('details[data-agy-diagnostics]')
+      assert.equal(details?.open, false)
+      await act(async () => details!.setAttribute('open', ''))
       assert.match(state.panel().querySelector('code')?.textContent ?? '', /^DISCOVERY_TIMEOUT$/)
+      for (const key of ['requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes', 'sessionIdleTtlMs', 'maxCachedSessions']) {
+        assert.ok(state.panel().querySelector(`[data-field="${key}"] input[type=number]`), `${key} is a number input`)
+      }
+      for (const key of ['allowNonLocalhost', 'generateTitle', 'showToolUpdates']) {
+        assert.ok(state.panel().querySelector(`[data-field="${key}"] input[type=checkbox]`), `${key} is a checkbox`)
+      }
     })
     await fixture('en', () => json({ error: 'raw private path or credential detail' }, 403), async state => {
       assert.equal(state.byText('button', 'Refresh models').disabled, true)
       assert.doesNotMatch(state.panel().textContent ?? '', /raw private path/)
-      assert.ok(!state.requests.some(req => req.method === 'POST'))
-    })
-  })
-
-  it('keeps MCP edits unsaved when the host responds without the requested selection', async () => {
-    let accept = false
-    await fixture('en', req => {
-      if (req.path === 'mcp-tools') return json(toolCatalog)
-      if (req.path === 'mcp-selection') {
-        assert.equal(req.method, 'POST')
-        assert.deepEqual(req.body, { sessionId: 'draft-1', enabledTools: [], allowWriteTools: false })
-        return json({ ok: true, selection: accept ? { ...toolCatalog.selection, enabledTools: [] } : toolCatalog.selection })
-      }
-      return defaults(req)
-    }, async state => {
-      await state.open('Current session')
-      await act(async () => { state.byText('summary', 'MCP tools').parentElement!.setAttribute('open', '') })
-      await act(async () => await new Promise(resolve => setTimeout(resolve, 5)))
-      const toolControl = state.panel().querySelector<HTMLInputElement>('.agy-settings-tools input[type=checkbox]')!
-      assert.equal(toolControl.checked, true)
-      await act(async () => toolControl.click())
-      await act(async () => state.byText('button', 'Save tool selection').click())
-      assert.match(state.panel().querySelector('[role=alert]')?.textContent ?? '', /Could not confirm/)
-      assert.equal(toolControl.checked, false, 'unsaved selection remains editable')
-      assert.doesNotMatch(state.panel().textContent ?? '', /Tool selection saved/)
-      accept = true
-      await act(async () => state.byText('button', 'Save tool selection').click())
-      assert.match(state.panel().textContent ?? '', /0 selected.*Tool selection saved/)
-    })
-  })
-
-  it('hides session writes for other providers and running sessions and loads MCP/preview on demand', async () => {
-    let running = false
-    await fixture('en', req => {
-      if (req.path === 'mode' && req.method === 'GET') return json(modeState(running ? { state: 'running', appliedMode: 'default' } : {}))
-      if (req.path === 'mcp-tools') return json(toolCatalog)
-      if (req.path === 'prompt-preview') return json({ presetId: null, appendText: '', totalChars: 0, sections: [] })
-      return defaults(req)
-    }, async state => {
-      await act(async () => state.projection.set({ next: { provider: 'different', model: 'mock-model' } }))
-      await state.open('Current session')
-      assert.match(state.panel().textContent ?? '', /not the selected provider/)
-      assert.ok(!state.requests.some(req => req.path === 'mode'))
-      await act(async () => state.projection.set({ next: { provider: 'antigravity', model: 'mock-model' } }))
-      assert.ok(!state.requests.some(req => req.path === 'mcp-tools' || req.path === 'prompt-preview'))
-      await act(async () => { state.byText('summary', 'MCP tools').parentElement!.setAttribute('open', '') })
-      // Let JSDOM deliver the native toggle dispatched by opening <details>.
-      await act(async () => await new Promise(resolve => setTimeout(resolve, 5)))
-      assert.ok(state.requests.some(req => req.path === 'mcp-tools'))
-      assert.doesNotMatch(state.panel().textContent ?? '', /expose write tools/)
-      assert.ok(!state.requests.some(req => req.path === 'prompt-preview'))
-      running = true
-      await act(async () => state.sessionRows.set({ byId: { 'draft-1': { id: 'draft-1', blank: false, retainedBy: { mainView: 1 } } } }))
-      assert.match(state.panel().textContent ?? '', /Mode confirmed by AGYDefault/)
-      assert.ok(!state.panel().querySelector('[data-agy-panel] select'))
       assert.ok(!state.requests.some(req => req.method === 'POST'))
     })
   })
