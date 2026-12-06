@@ -38,7 +38,7 @@ export function installModelFamilyGuard(ctx: GuardContextLike): () => void {
   const lockedFamily = new Map<string, ModelFamily>()
   const lastValid = new Map<string, { provider: string; model: string; reasoningEffort?: string }>()
 
-  const off = ctx.on('agent/created', (agent: GuardAgentLike) => {
+  const off = ctx.on('agent/created', ({ agent }: { agent: GuardAgentLike }) => {
     const initial = agent.model.current()
     if (initial?.provider && initial.model) {
       lastValid.set(agent.id, {
