@@ -1,10 +1,7 @@
-import { LOCALE_NS, PLUGIN_NAME, PLUGIN_RECORD_TYPES } from '../shared/constants.ts'
-import type {
-  AntigravityCommandRecord,
-  AntigravityPlanRecord,
-  AntigravitySubagentRecord,
-  AntigravityToolCallRecord,
-} from '../shared/types.ts'
+import React from 'react'
+import type { ConversationNodeDefinitionInput } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { LOCALE_NS, PLUGIN_ID, PLUGIN_NAME } from '../shared/constants.ts'
+import { timelineDefinitions } from './timeline-definitions.ts'
 import { PreSessionPanel } from './pre-session-panel.tsx'
 import { SettingsSection, type ConfigForms, type Sessions } from './settings.tsx'
 import { installStyles } from './styles.ts'
@@ -31,7 +28,7 @@ interface ClientContextLike {
   }
   uiConversation?: {
     events: {
-      register(def: Record<string, unknown>): () => void
+      register(def: ConversationNodeDefinitionInput): () => void
     }
   }
   get?(service: 'configForms'): ConfigForms | undefined
@@ -43,6 +40,21 @@ interface ClientContextLike {
 // Use a new namespace so a hot reload from the old build can replace it even
 // though the old build did not release its dictionary.
 const uiLocale = `${LOCALE_NS}.ui`
+
+function AntigravityNavGlyph({ size = 16 }: { size?: number }) {
+  return React.createElement('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 36 36',
+    fill: 'none',
+    'aria-hidden': true,
+    style: { flex: 'none' },
+  },
+  React.createElement('rect', { x: 4, y: 6, width: 28, height: 22, rx: 6, stroke: 'currentColor', strokeWidth: 2.2 }),
+  React.createElement('path', { d: 'M12 20L18 11L24 20', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+  React.createElement('path', { d: 'M14.5 17H21.5', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round' }),
+  React.createElement('path', { d: 'M13 28L10 31.5V28', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+}
 
 export function apply(ctx: ClientContextLike): void {
   const effect = (fn: () => () => void) => {
@@ -73,83 +85,21 @@ export function apply(ctx: ClientContextLike): void {
     id: 'antigravity', order: 60, label: () => ctx.locale?.bind(uiLocale)('title') ?? dictionaries.en.title,
     inject: () => ({ configForms: ctx.get?.('configForms'), sessions: ctx.get?.('sessions') }),
   }, SettingsSection)
+  registerSlot('settings.section.icon', { id: 'antigravity' }, AntigravityNavGlyph)
+  registerSlot('plugins.bundle.config', {
+    key: PLUGIN_ID,
+    inject: () => ({ configForms: ctx.get?.('configForms'), sessions: ctx.get?.('sessions'), embedded: true }),
+  }, SettingsSection)
 
   const registerConversationEvents = (target: ClientContextLike) => {
     const events = target.uiConversation?.events
     if (!events) return
 
-    events.register({
-      kind: 'antigravity/tool-call',
-      target: 'chat',
-      match: (event: { type: string; data?: AntigravityToolCallRecord }) => {
-        if (event.type !== PLUGIN_RECORD_TYPES.toolCall || !event.data?.toolCallId) return null
-        return { id: `agy-tool:${event.data.toolCallId}`, role: 'update' }
-      },
-      start: (_ctx: unknown, match: { event: { data: AntigravityToolCallRecord } }) => match.event.data,
-      update: (
-        _ctx: { state: AntigravityToolCallRecord },
-        match: { event: { data: AntigravityToolCallRecord } },
-      ) => ({ ..._ctx.state, ...match.event.data }),
-      buildViewNode: (nodeCtx: { id: string; state: AntigravityToolCallRecord }) => ({
-        id: nodeCtx.id,
-        kind: 'antigravity/tool-call',
-        data: nodeCtx.state,
-      }),
-    })
-
-    events.register({
-      kind: 'antigravity/plan',
-      target: 'chat',
-      match: (event: { type: string; seq?: number; data?: AntigravityPlanRecord }) => {
-        if (event.type !== PLUGIN_RECORD_TYPES.plan || !event.data) return null
-        return { id: `agy-plan:${event.data.turn ?? 0}`, role: 'update' }
-      },
-      start: (_ctx: unknown, match: { event: { data: AntigravityPlanRecord } }) => match.event.data,
-      update: (_ctx: unknown, match: { event: { data: AntigravityPlanRecord } }) => match.event.data,
-      buildViewNode: (nodeCtx: { id: string; state: AntigravityPlanRecord }) => ({
-        id: nodeCtx.id,
-        kind: 'antigravity/plan',
-        data: nodeCtx.state,
-      }),
-    })
-
-    events.register({
-      kind: 'antigravity/subagent',
-      target: 'chat',
-      match: (event: { type: string; data?: AntigravitySubagentRecord }) => {
-        if (event.type !== PLUGIN_RECORD_TYPES.subagent || !event.data?.runId) return null
-        return { id: `agy-subagent:${event.data.runId}`, role: 'update' }
-      },
-      start: (_ctx: unknown, match: { event: { data: AntigravitySubagentRecord } }) => match.event.data,
-      update: (
-        nodeCtx: { state: AntigravitySubagentRecord },
-        match: { event: { data: AntigravitySubagentRecord } },
-      ) => ({ ...nodeCtx.state, ...match.event.data }),
-      buildViewNode: (nodeCtx: { id: string; state: AntigravitySubagentRecord }) => ({
-        id: nodeCtx.id,
-        kind: 'antigravity/subagent',
-        data: nodeCtx.state,
-      }),
-    })
-
-    events.register({
-      kind: 'antigravity/command',
-      target: 'chat',
-      match: (event: { type: string; seq?: number; data?: AntigravityCommandRecord }) => {
-        if (event.type !== PLUGIN_RECORD_TYPES.command || !event.data) return null
-        return { id: `agy-cmd:${event.data.turn}:${event.data.command}`, role: 'update' }
-      },
-      start: (_ctx: unknown, match: { event: { data: AntigravityCommandRecord } }) => match.event.data,
-      update: (
-        nodeCtx: { state: AntigravityCommandRecord },
-        match: { event: { data: AntigravityCommandRecord } },
-      ) => ({ ...nodeCtx.state, ...match.event.data }),
-      buildViewNode: (nodeCtx: { id: string; state: AntigravityCommandRecord }) => ({
-        id: nodeCtx.id,
-        kind: 'antigravity/command',
-        data: nodeCtx.state,
-      }),
-    })
+    for (const definition of timelineDefinitions) {
+      const register = () => events.register(definition)
+      if (target.effect) target.effect(register)
+      else register()
+    }
   }
 
   registerChatSlots()

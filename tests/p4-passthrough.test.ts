@@ -321,7 +321,7 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
     }
   })
 
-  it('loads the client bundle and registers timeline reducers, chat slots, and the native settings section', () => {
+  it('loads the client bundle and registers disposable timeline reducers, chat slots, activity and settings', () => {
     const clientBundlePath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
     const code = readFileSync(clientBundlePath, 'utf8')
     const nodeRequire = createRequire(import.meta.url)
@@ -348,7 +348,16 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
 
     const registeredSlots: Array<Record<string, unknown>> = []
     const registeredEvents: Array<Record<string, unknown>> = []
+    const nodeDisposers: Array<() => void> = []
     const registeredLocales: string[] = []
+    const registerSlot = (opts: Record<string, unknown>) => {
+      registeredSlots.push(opts)
+      return () => { registeredSlots.splice(registeredSlots.indexOf(opts), 1) }
+    }
+    const scopedSlots = {
+      inject: (_name: string, attach: () => () => void) => nodeDisposers.push(attach()),
+      register: registerSlot,
+    }
 
     clientExports.apply({
       locale: {
@@ -357,19 +366,21 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
           return () => {}
         },
       },
-      slots: {
-        register: (opts: Record<string, unknown>) => {
-          registeredSlots.push(opts)
-          return () => {}
-        },
-      },
+      slots: scopedSlots,
       get uiConversation() { throw new Error('cannot get property "uiConversation" without inject') },
       inject: (deps: string[], perform: (context: unknown) => void) => {
         assert.deepEqual(Array.from(deps), ['uiConversation'])
-        perform({ uiConversation: { events: { register: (def: Record<string, unknown>) => {
-          registeredEvents.push(def)
-          return () => {}
-        } } } })
+        perform({
+          slots: scopedSlots,
+          sessions: {},
+          effect: (attach: () => () => void) => nodeDisposers.push(attach()),
+          uiConversation: {
+            events: { register: (def: Record<string, unknown>) => {
+              registeredEvents.push(def)
+              return () => { registeredEvents.splice(registeredEvents.indexOf(def), 1) }
+            } },
+          },
+        })
       },
     })
 
@@ -391,14 +402,18 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
     ])
     assert.ok(!registeredSlots.some(s => s.name === 'conversation.hero.options'), 'session editor is owned by settings, not duplicated in the composer')
     assert.ok(registeredSlots.some(s => s.name === 'settings.section' && s.id === 'antigravity'))
+    assert.ok(!registeredSlots.some(s => s.name === 'conversation.session.header.utilities' || s.name === 'conversation.view'),
+      'the tool timeline belongs only to the main chat')
 
-    // Verify tool-call event reducer matches plugin:antigravity/tool-call and merges updates
     const toolReducer = registeredEvents.find(e => e.kind === 'antigravity/tool-call') as any
-    const match = toolReducer.match({
+    const match = toolReducer.match[PLUGIN_RECORD_TYPES.toolCall]({
       type: PLUGIN_RECORD_TYPES.toolCall,
-      data: { toolCallId: 'tc-1', title: 'Edit file', status: 'in_progress' },
+      data: { turn: 2, step: 1, toolCallId: 'tc-1', title: 'Edit file', status: 'in_progress' },
     })
-    assert.deepEqual({ ...match }, { id: 'agy-tool:tc-1', role: 'update' })
+    assert.deepEqual({ ...match }, { id: '2:1:tc-1', role: 'start' })
+    for (const dispose of nodeDisposers) dispose()
+    assert.equal(registeredEvents.length, 0)
+    assert.equal(registeredSlots.length, 0)
   })
 
   it('loads built lib/index.js host bundle and wires Cordis plugin apply() cleanly', async () => {
@@ -408,7 +423,7 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
     assert.ok(hostMod.Config)
 
     const runtime = createMockSubprocessRuntime()
-    const ctx = createFakeContext({ runtime })
+    const ctx = createFakeContext({ runtime, tools: true })
     const registeredAdapters: string[][] = []
     const registeredRoutes: string[] = []
     const cleanups: Array<() => void> = []
@@ -444,9 +459,10 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
       return ctx.get(service)
     }
 
-    await hostMod.apply(fullCtx, { binaryPath: 'mock-agy' })
+    await hostMod.apply(fullCtx, { binaryPath: 'mock-agy', subagentProviderEnabled: true, subagentModels: ['gemini-3-pro'] })
     assert.deepEqual(registeredAdapters, [['antigravity']])
-    assert.ok(ctx.subagents.providers.has('antigravity'))
+    assert.equal(ctx.subagents.providers.has('antigravity'), false, 'native DSH spawn owns subagent lifecycle')
+    assert.equal(ctx.get('tools').get('subagent_antigravity'), undefined, 'legacy config cannot expose a second delegation tool')
     assert.ok(registeredRoutes.includes('exact:/plugins/antigravity/prompt-preview'))
     assert.ok(registeredRoutes.includes('exact:/plugins/antigravity/mcp-tools'))
     assert.ok(registeredRoutes.includes('exact:/plugins/antigravity/mcp-selection'))

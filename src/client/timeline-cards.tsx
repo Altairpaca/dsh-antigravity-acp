@@ -3,8 +3,9 @@ import type {
   AntigravityCommandRecord,
   AntigravityPlanRecord,
   AntigravitySubagentRecord,
-  AntigravityToolCallRecord,
 } from '../shared/types.ts'
+
+export { ToolCallCard } from './tool-call-card.tsx'
 
 export interface ChatNodeComponentProps<TData = unknown> {
   readonly node: {
@@ -29,59 +30,6 @@ function statusBadgeClass(status: string): string {
     default:
       return 'agy-badge agy-badge-pending'
   }
-}
-
-export function ToolCallCard({ node }: ChatNodeComponentProps<AntigravityToolCallRecord>) {
-  const data = node.data
-  const [expanded, setExpanded] = useState(
-    data.status === 'failed' || Boolean(data.diff),
-  )
-
-  return (
-    <div className="agy-card" data-agy-card="tool-call" data-status={data.status}>
-      <button
-        type="button"
-        className="agy-card-header"
-        onClick={() => setExpanded(v => !v)}
-        aria-expanded={expanded}
-      >
-        <span className={statusBadgeClass(data.status)}>{data.status}</span>
-        <span className="agy-card-title">{data.title}</span>
-        <span className="agy-card-meta">{data.kind}</span>
-        <span className="agy-card-meta">{expanded ? '▾' : '▸'}</span>
-      </button>
-      {expanded && (
-        <div className="agy-card-body">
-          {data.locations && data.locations.length > 0 && (
-            <div className="agy-locations">
-              {data.locations.map((loc, idx) => (
-                <span key={`${loc.path}:${loc.line ?? idx}`} className="agy-loc-pill">
-                  {loc.line ? `${loc.path}:${loc.line}` : loc.path}
-                </span>
-              ))}
-            </div>
-          )}
-          {data.diff && (
-            <div className="agy-diff">
-              {data.diff.path && <div className="agy-loc-pill">{data.diff.path}</div>}
-              {data.diff.oldText !== undefined && (
-                <div className="agy-diff-del">- {data.diff.oldText}</div>
-              )}
-              {data.diff.newText !== undefined && (
-                <div className="agy-diff-add">+ {data.diff.newText}</div>
-              )}
-              {data.diff.unified && <pre className="agy-pre">{data.diff.unified}</pre>}
-            </div>
-          )}
-          {data.output && <pre className="agy-pre">{data.output}</pre>}
-          {data.error && <pre className="agy-pre">{data.error}</pre>}
-          {data.exitCode !== undefined && (
-            <div className="agy-card-meta">Exit code: {data.exitCode}</div>
-          )}
-        </div>
-      )}
-    </div>
-  )
 }
 
 export function PlanCard({ node }: ChatNodeComponentProps<AntigravityPlanRecord>) {

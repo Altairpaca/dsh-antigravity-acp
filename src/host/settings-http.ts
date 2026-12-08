@@ -27,7 +27,7 @@ interface SettingsHttpParams {
   readonly ctx: Context
   readonly config: AntigravityConfig
   readonly adapter: Pick<AntigravityAdapter,
-    'catalogStatus' | 'refreshCatalog' | 'getSessionModeStatus' | 'getActiveSession' | 'setSessionMode' | 'listAcpSessions' | 'forkAcpSession'
+    'catalogStatus' | 'refreshCatalog' | 'usageStatus' | 'refreshUsage' | 'getSessionModeStatus' | 'getActiveSession' | 'setSessionMode' | 'listAcpSessions' | 'forkAcpSession'
     | 'getPermissionStatus' | 'setSessionPermissionOverride'>
   readonly gatewayRegistry: McpGatewayRegistry
   readonly onCatalogRefreshed: () => void
@@ -127,7 +127,20 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
       listProviders?(): Array<{ id: string; name: string }>
       listModels?(provider: string): Promise<Array<{ id: string; name: string }>>
     } | undefined
-    const agy = params.adapter.catalogStatus().models.map(model => ({ id: model.id, name: model.name })) as AntigravityModelInfo[]
+    let status = params.adapter.catalogStatus()
+    let agyModels = Array.isArray(status.models) ? status.models : []
+    if (agyModels.length === 0 && typeof params.adapter.refreshCatalog === 'function') {
+      // Cold start must not open the Subagents tab blank: one probe takes a few
+      // seconds and this route is owner-authenticated.
+      await params.adapter.refreshCatalog()
+      status = params.adapter.catalogStatus()
+      agyModels = Array.isArray(status.models) ? status.models : []
+    } else if (status.stale === true && typeof params.adapter.refreshCatalog === 'function') {
+      // Stale-while-revalidate: answer from the last good snapshot now, refresh
+      // in the background, and let the next open show the newer list.
+      void params.adapter.refreshCatalog().catch(() => undefined)
+    }
+    const agy = agyModels.map(model => ({ id: model.id, name: model.name })) as AntigravityModelInfo[]
     const dsh: DshProviderModels[] = []
     for (const provider of llm?.listProviders?.() ?? []) {
       if (provider.id === PROVIDER_ID) continue
@@ -144,12 +157,13 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         // One failing provider must not hide the rest of the directory.
       }
     }
-    return { agy, dsh }
+    return { agy, dsh, stale: status.stale === true, updatedAt: status.updatedAt ?? null }
   }
 
   const toolsFor = (sessionId?: SessionId) => {
     const config = snapshotConfig(params.config)
     const enabled = config.enableMcpGateway && isLocalDeployment(params.ctx)
+    const agent = sessionId ? params.ctx.agents.get(sessionId) : undefined
     return {
       enabled,
       ...params.gatewayRegistry.listAvailableTools({
@@ -157,6 +171,7 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         allowedPlugins: enabled ? config.mcpGatewayAllowedPlugins : [],
         allowWriteTools: enabled && config.mcpGatewayAllowWrite,
         sessionId,
+        agent,
       }),
     }
   }
@@ -178,6 +193,12 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
       const status = await params.adapter.refreshCatalog()
       params.onCatalogRefreshed()
       return status
+    } })
+    mount('/usage-status', { GET: () => params.adapter.usageStatus() })
+    mount('/usage-refresh', { POST: async req => {
+      const body = await readJson(req)
+      const auto = body.auto === true
+      return params.adapter.refreshUsage({ auto })
     } })
     mount('/mode', {
       GET: (_req, url) => sessionMode(readSessionId(url.searchParams.get('sessionId'))),
@@ -253,6 +274,7 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         ctx: params.ctx as unknown as Record<string, unknown>, agent,
         includeMemoryGuidance: enabled && selection.enabledTools.some(name => name.startsWith('memory_')),
         allowMemoryWrite: enabled && selection.allowWriteTools,
+        includeSkillCatalog: enabled && selection.enabledTools.includes('skill'),
       })
     } })
 

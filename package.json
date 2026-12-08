@@ -1,7 +1,8 @@
 {
   "name": "@altairpaca/dsh-antigravity",
-  "version": "0.2.0",
-  "description": "Independent Antigravity ACP integration for DeepSeek Harness (DSH).",
+  "version": "0.3.0",
+  "description": "Antigravity ACP for DeepSeek Harness: native Team task collaboration, bidirectional subagents, and ACP activity in the DSH timeline.",
+  "homepage": "https://github.com/Altairpaca/dsh-antigravity-acp#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Altairpaca/dsh-antigravity-acp.git"
@@ -26,11 +27,13 @@
   "files": [
     "lib",
     "src",
+    "compat",
     "locale",
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
     "README.zh.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "dsh": {
@@ -112,6 +115,8 @@
     "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
     "@deepseek-ai/dsh-agent-default-model": "0.2.2-rc.5",
     "@deepseek-ai/dsh-agent-preset-registry": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-client-ui-chat": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.2.2-rc.5",
     "@deepseek-ai/dsh-commands": "0.2.2-rc.5",
     "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
@@ -139,6 +144,7 @@
   "license": "MIT",
   "keywords": [
     "dsh",
+    "dsh-plugin",
     "deepseek-harness",
     "antigravity",
     "acp",

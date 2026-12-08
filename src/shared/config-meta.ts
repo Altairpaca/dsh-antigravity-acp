@@ -31,6 +31,8 @@ export interface ConfigFieldMeta {
   readonly hint?: string
   /** Advanced fields stay behind one disclosure inside their group. */
   readonly advanced?: boolean
+  /** Parsed for compatibility with old profile patches but not exposed in settings. */
+  readonly legacy?: boolean
 }
 
 export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
@@ -51,9 +53,10 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   { key: 'mcpGatewayAllowedPlugins', kind: 'string-list', group: 'defaults', effect: 'next-conversation' },
 
   // 子智能体
-  { key: 'subagentProviderEnabled', kind: 'checkbox', group: 'subagents', effect: 'next-conversation', hint: 'subagentProviderEnabledHint' },
-  { key: 'subagentDefaultMode', kind: 'text', group: 'subagents', effect: 'next-conversation' },
-  { key: 'subagentModels', kind: 'string-list', group: 'subagents', effect: 'next-conversation', label: 'subagentModels', hint: 'subagentModelsHint' },
+  { key: 'subagentProviderEnabled', kind: 'checkbox', group: 'subagents', effect: 'next-conversation', legacy: true },
+  { key: 'subagentDefaultMode', kind: 'text', group: 'subagents', effect: 'next-conversation', legacy: true },
+  { key: 'teamMcpMode', kind: 'text', group: 'subagents', effect: 'next-conversation', hint: 'teamMcpModeHint' },
+  { key: 'subagentModels', kind: 'string-list', group: 'subagents', effect: 'next-conversation', legacy: true },
   { key: 'bridgeAllowedRoutes', kind: 'route-list', group: 'subagents', effect: 'next-conversation', hint: 'bridgeAllowedRoutesHint' },
   { key: 'subagentRoute', kind: 'text', group: 'subagents', effect: 'next-conversation', label: 'legacySubagentRoute', hint: 'legacySubagentRouteHint', advanced: true },
   { key: 'subagentRoleRoutes', kind: 'role-map', group: 'subagents', effect: 'next-conversation', advanced: true },
@@ -63,6 +66,9 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   { key: 'requestTimeoutMs', kind: 'number', group: 'advanced', effect: 'next-conversation' },
   { key: 'stopGraceMs', kind: 'number', group: 'advanced', effect: 'next-conversation' },
   { key: 'contextWindow', kind: 'number', group: 'advanced', effect: 'next-conversation' },
+  // Reuse window for a discovered catalogue: affects the next discovery, never
+  // discards the last good snapshot.
+  { key: 'catalogTtlMs', kind: 'number', group: 'advanced', effect: 'next-turn', hint: 'catalogTtlMsHint' },
   { key: 'maxPromptBytes', kind: 'number', group: 'advanced', effect: 'next-turn' },
   { key: 'sessionIdleTtlMs', kind: 'number', group: 'advanced', effect: 'next-turn' },
   { key: 'maxCachedSessions', kind: 'number', group: 'advanced', effect: 'next-turn' },

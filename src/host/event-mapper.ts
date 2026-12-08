@@ -72,26 +72,31 @@ interface ActiveBlockState {
   content: string
 }
 
-interface ToolCallTrackerEntry {
-  toolCallId: string
-  title: string
-  kind: string
-  status: AntigravityToolCallRecord['status']
-  input?: unknown
-  output?: string
-  diff?: AntigravityToolDiff
-  locations?: AntigravityToolLocation[]
-  exitCode?: number
-  error?: string
-}
+type ToolCallTrackerEntry = Omit<AntigravityToolCallRecord, 'turn' | 'step' | 'updatedAt'>
+type PublishRecord = (commit: () => void) => void
+const publishImmediately: PublishRecord = commit => commit()
+const TOOL_OUTPUT_LIMIT = 16_384
 
-function normalizeStatus(raw: unknown): AntigravityToolCallRecord['status'] {
-  const value = String(raw ?? '').toLowerCase()
+function normalizeStatus(raw: unknown): AntigravityToolCallRecord['status'] | undefined {
+  if (typeof raw !== 'string') return undefined
+  const value = raw.toLowerCase()
   if (value === 'completed' || value === 'done' || value === 'succeeded') return 'completed'
   if (value === 'failed' || value === 'error') return 'failed'
   if (value === 'cancelled' || value === 'canceled') return 'cancelled'
   if (value === 'in_progress' || value === 'running') return 'in_progress'
-  return 'pending'
+  if (value === 'pending') return 'pending'
+}
+
+function nonempty(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+}
+
+function object(raw: unknown): Record<string, unknown> | undefined {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined
+}
+
+function settled(status: ToolCallTrackerEntry['status'] | undefined): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled'
 }
 
 function normalizePlanStatus(raw: unknown): AntigravityPlanEntry['status'] {
@@ -114,45 +119,55 @@ function extractLocations(raw: unknown): AntigravityToolLocation[] | undefined {
       ...(typeof rec.line === 'number' ? { line: rec.line } : {}),
     })
   }
-  return out.length ? out : undefined
+  return out
 }
 
-function extractDiffAndOutput(content: unknown): { diff?: AntigravityToolDiff; output?: string } {
-  if (!Array.isArray(content)) {
-    if (typeof content === 'string') return { output: content.slice(0, 4000) }
-    return {}
-  }
-  let diff: AntigravityToolDiff | undefined
-  const textParts: string[] = []
+function contentText(content: unknown): string[] {
+  if (typeof content === 'string') return [content]
+  if (!Array.isArray(content)) return []
+  return content.flatMap(item => {
+    const envelope = object(item)
+    const block = envelope?.type === 'content' ? object(envelope.content) : envelope
+    return block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []
+  })
+}
 
-  for (const item of content) {
-    if (!item || typeof item !== 'object') continue
-    const rec = item as Record<string, unknown>
-    if (rec.type === 'diff') {
-      diff = {
-        ...(typeof rec.path === 'string' ? { path: rewriteFileUri(rec.path) } : {}),
-        ...(typeof rec.oldText === 'string' ? { oldText: rec.oldText } : {}),
-        ...(typeof rec.newText === 'string' ? { newText: rec.newText } : {}),
-        ...(typeof rec.unified === 'string' ? { unified: rec.unified } : {}),
-      }
-      continue
+function toolOutput(content: unknown, rawOutput: unknown): Pick<ToolCallTrackerEntry, 'output' | 'outputTruncated'> {
+  const raw = object(rawOutput)
+  const preferred = contentText(content)
+  const stdio = [raw?.stdout, raw?.stderr].filter((part): part is string => typeof part === 'string')
+  // The ACP presentation is authoritative when present; do not dump arbitrary opaque
+  // rawOutput (which may contain binary data or private metadata) to the transcript.
+  const reported = preferred.length ? preferred : stdio.length ? stdio
+    : typeof rawOutput === 'string' ? [rawOutput]
+      : typeof raw?.output === 'string' ? [raw.output] : contentText(raw?.content)
+  if (!reported.length) return {}
+  const parts = reported.filter(Boolean)
+  let output = ''
+  let truncated = raw?.truncated === true
+  for (const part of parts) {
+    const join = output && !output.endsWith('\n') ? '\n' : ''
+    const available = TOOL_OUTPUT_LIMIT - output.length - join.length
+    if (available <= 0) { truncated = true; break }
+    if (part.length > available) {
+      output += join + part.slice(0, available).replace(/[\uD800-\uDBFF]$/u, '')
+      truncated = true
+      break
     }
-    if (rec.type === 'content' && rec.content && typeof rec.content === 'object') {
-      const inner = rec.content as Record<string, unknown>
-      if (inner.type === 'text' && typeof inner.text === 'string') {
-        textParts.push(inner.text)
-      }
-      continue
-    }
-    if (rec.type === 'text' && typeof rec.text === 'string') {
-      textParts.push(rec.text)
-    }
+    output += join + part
   }
+  return { output, ...(truncated ? { outputTruncated: true } : {}) }
+}
 
-  const output = textParts.length ? textParts.join('\n').slice(0, 4000) : undefined
+function toolDiff(content: unknown): AntigravityToolDiff | undefined {
+  if (!Array.isArray(content)) return undefined
+  const rec = content.map(object).find(block => block?.type === 'diff')
+  if (!rec) return undefined
   return {
-    ...(diff ? { diff } : {}),
-    ...(output ? { output } : {}),
+    ...(typeof rec.path === 'string' ? { path: rewriteFileUri(rec.path) } : {}),
+    ...(typeof rec.oldText === 'string' ? { oldText: rec.oldText } : {}),
+    ...(typeof rec.newText === 'string' ? { newText: rec.newText } : {}),
+    ...(typeof rec.unified === 'string' ? { unified: rec.unified } : {}),
   }
 }
 
@@ -292,7 +307,7 @@ export class EventMapper {
     return chunks
   }
 
-  update(rawUpdate: Record<string, unknown> | undefined): StreamChunk[] {
+  update(rawUpdate: Record<string, unknown> | undefined, publish: PublishRecord = publishImmediately): StreamChunk[] {
     if (!rawUpdate || typeof rawUpdate !== 'object') return []
     const kind = String(rawUpdate.sessionUpdate ?? '')
 
@@ -322,15 +337,19 @@ export class EventMapper {
     }
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
-      // Seal any active text/reasoning block so post-tool text opens a fresh segment in exact order.
-      const chunks = this.sealActiveBlock()
-      this.handleToolCallUpdate(rawUpdate, kind === 'tool_call')
+      const id = rawUpdate.toolCallId
+      if (typeof id !== 'string' || !id.trim()) return []
+      // Progress/result updates belong to the original row. They must not cut
+      // an unrelated block (including a Markdown link streaming mid-update).
+      const first = !this.toolCalls.has(id)
+      const chunks = first && this.callbacks.showToolUpdates !== false ? this.sealActiveBlock() : []
+      this.handleToolCallUpdate(id, rawUpdate, publish)
       return chunks
     }
 
     if (kind === 'plan' || kind === 'plan_update') {
       const chunks = this.sealActiveBlock()
-      this.handlePlanUpdate(rawUpdate)
+      publish(() => this.handlePlanUpdate(rawUpdate))
       return chunks
     }
 
@@ -381,56 +400,57 @@ export class EventMapper {
     return []
   }
 
-  private handleToolCallUpdate(update: Record<string, unknown>, isStart: boolean): void {
-    const toolCallId = String(update.toolCallId ?? `tc_${this.toolCalls.size + 1}`)
+  private handleToolCallUpdate(toolCallId: string, update: Record<string, unknown>, publish: PublishRecord): void {
     const existing = this.toolCalls.get(toolCallId)
-    const extracted = extractDiffAndOutput(update.content)
-    const locations = extractLocations(update.locations)
-
-    const merged: ToolCallTrackerEntry = {
+    const toolName = nonempty(update.name) ?? existing?.toolName
+    const mcpServer = nonempty(update.mcpServer) ?? existing?.mcpServer
+    const incoming = normalizeStatus(update.status)
+    const status = settled(existing?.status) && !settled(incoming)
+      ? existing!.status : incoming ?? existing?.status ?? 'pending'
+    const rawOutput = object(update.rawOutput)
+    const exit = update.exitCode ?? rawOutput?.exitCode ?? rawOutput?.exit_code
+    const exitCode = Number.isSafeInteger(exit) ? (exit as number) || 0 : existing?.exitCode
+    const error = nonempty(update.error) ?? nonempty(rawOutput?.error) ?? existing?.error
+    const input = update.rawInput !== undefined ? update.rawInput : existing?.input
+    const nextOutput = toolOutput(update.content, update.rawOutput)
+    const output = update.content != null || nextOutput.output !== undefined
+      ? nextOutput
+      : { ...(existing?.output !== undefined ? { output: existing.output } : {}),
+          ...(existing?.outputTruncated ? { outputTruncated: true } : {}) }
+    const diff = update.content != null ? toolDiff(update.content) : existing?.diff
+    const locations = extractLocations(update.locations) ?? existing?.locations
+    const record: ToolCallTrackerEntry = {
       toolCallId,
-      title: typeof update.title === 'string' && update.title.trim()
-        ? update.title.trim()
-        : existing?.title ?? 'Antigravity Tool',
-      kind: typeof update.kind === 'string' && update.kind.trim()
-        ? update.kind.trim()
-        : existing?.kind ?? 'other',
-      status: update.status !== undefined
-        ? normalizeStatus(update.status)
-        : existing?.status ?? (isStart ? 'in_progress' : 'in_progress'),
-      input: update.rawInput !== undefined ? update.rawInput : existing?.input,
-      output: extracted.output ?? existing?.output,
-      diff: extracted.diff ?? existing?.diff,
-      locations: locations ?? existing?.locations,
-      exitCode: typeof update.exitCode === 'number'
-        ? update.exitCode
-        : typeof (update.rawOutput as Record<string, unknown> | undefined)?.exitCode === 'number'
-          ? ((update.rawOutput as Record<string, unknown>).exitCode as number)
-          : existing?.exitCode,
-      error: typeof update.error === 'string'
-        ? update.error
-        : typeof (update.rawOutput as Record<string, unknown> | undefined)?.error === 'string'
-          ? String((update.rawOutput as Record<string, unknown>).error)
-          : existing?.error,
+      title: nonempty(update.title) ?? existing?.title ?? toolName ?? 'Antigravity Tool',
+      kind: nonempty(update.kind) ?? existing?.kind ?? 'other',
+      beforeBlock: existing?.beforeBlock ?? this.nextIndex,
+      status,
+      ...(toolName !== undefined ? { toolName } : {}),
+      ...(mcpServer !== undefined ? { mcpServer } : {}),
+      ...(input !== undefined ? { input } : {}),
+      ...output,
+      ...(diff !== undefined ? { diff } : {}),
+      ...(locations !== undefined ? { locations } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(error !== undefined ? { error } : {}),
     }
-    this.toolCalls.set(toolCallId, merged)
+    this.toolCalls.set(toolCallId, record)
+    this.publishTool(record, publish)
+  }
 
-    if (this.callbacks.showToolUpdates !== false) {
-      emitPluginRecord(this.callbacks.session, PLUGIN_RECORD_TYPES.toolCall, {
-        turn: this.turn,
-        step: this.step,
-        toolCallId: merged.toolCallId,
-        title: merged.title,
-        kind: merged.kind,
-        status: merged.status,
-        ...(merged.input !== undefined ? { input: merged.input } : {}),
-        ...(merged.output !== undefined ? { output: merged.output } : {}),
-        ...(merged.diff !== undefined ? { diff: merged.diff } : {}),
-        ...(merged.locations !== undefined ? { locations: merged.locations } : {}),
-        ...(merged.exitCode !== undefined ? { exitCode: merged.exitCode } : {}),
-        ...(merged.error !== undefined ? { error: merged.error } : {}),
-        updatedAt: Date.now(),
-      })
+  private publishTool(record: ToolCallTrackerEntry, publish: PublishRecord): void {
+    if (this.callbacks.showToolUpdates === false) return
+    const snapshot = { ...record, turn: this.turn, step: this.step, updatedAt: Date.now() }
+    publish(() => emitPluginRecord(this.callbacks.session, PLUGIN_RECORD_TYPES.toolCall, snapshot))
+  }
+
+  /** An ACP prompt that was cancelled cannot leave its still-open rows spinning. */
+  cancelOpenCalls(): void {
+    for (const [id, record] of this.toolCalls) {
+      if (settled(record.status)) continue
+      const cancelled = { ...record, status: 'cancelled' } as const
+      this.toolCalls.set(id, cancelled)
+      this.publishTool(cancelled, publishImmediately)
     }
   }
 

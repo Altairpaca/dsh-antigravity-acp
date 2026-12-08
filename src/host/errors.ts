@@ -30,6 +30,9 @@ export type AntigravityErrorCode =
   | 'ACP_UNSUPPORTED_PURPOSE'
   | 'ACP_MCP_WRITE_FORBIDDEN'
   | 'ACP_FORK_UNAVAILABLE'
+  | 'USAGE_TIMEOUT'
+  | 'USAGE_UNAVAILABLE'
+  | 'USAGE_INVALID_RESPONSE'
 
 export class AntigravityError extends Error {
   readonly code: AntigravityErrorCode

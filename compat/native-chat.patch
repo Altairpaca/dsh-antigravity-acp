@@ -1,0 +1,826 @@
+diff --git a/src/client/apply.ts b/src/client/apply.ts
+index 7e4a3a5..2cb163e 100644
+--- a/src/client/apply.ts
++++ b/src/client/apply.ts
+@@ -71,7 +71,8 @@ export const CHAT_NODE_INJECT: ChatNodeInjected = {
+     turnData: (_standard, { turnData }) => function useTurnData(key) {
+       return useTurnDataValue(turnData, key)
+     },
+-    disclosure: (_standard, { disclosureReset }) => bindDisclosure(disclosureReset),
++    disclosure: (_standard, { disclosureReset, observedDisclosure }) => observedDisclosure === undefined
++      ? bindDisclosure(disclosureReset) : () => observedDisclosure,
+     groupAction: (_standard, { useGroupAction }) => useGroupAction,
+   },
+ }
+diff --git a/src/client/chat/AssistantMarkdown.tsx b/src/client/chat/AssistantMarkdown.tsx
+index 3d946f8..280bf6d 100644
+--- a/src/client/chat/AssistantMarkdown.tsx
++++ b/src/client/chat/AssistantMarkdown.tsx
+@@ -6,6 +6,7 @@ import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
+ import type { MarkdownFileMentions, MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives'
+ import type { ChatNodeOwnerProps, ChatViewSlotProps, UseDisclosure, UsePresentation, UseGroupAction } from '../contract/slots.ts'
+ import type { AssistantBlock } from '../contract/snapshot.ts'
++import { readAssistantFragment } from '../contract/assistant-fragments.ts'
+ import { markdownLabels } from '../markdown-labels.ts'
+ import { ReasoningRow } from './ReasoningRow.tsx'
+ import css from './AssistantMarkdown.module.css'
+@@ -67,6 +68,10 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
+     return { resolve: value => localPathMediaUrl(document.baseURI, value) }
+   }, [])
+   const last = blocks.length - 1
++  const fragment = readAssistantFragment(groupPart)
++  const part = fragment?.role ?? groupPart
++  const startAt = fragment?.start ?? 0
++  const endAt = Math.min(fragment?.end ?? blocks.length, blocks.length)
+   // Tool-call heads render as tool rows in the chat view's grouping pass, so
+   // a node that is only those heads (or empty) would paint an empty root
+   // between tool groups — skip the shell unless something visible remains.
+@@ -75,11 +80,11 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
+     || blocks.some(block => block.kind !== 'tool-call')
+   if (!hasVisible) return null
+   const rendered: ReactNode[] = []
+-  for (let i = 0; i < blocks.length; i++) {
++  for (let i = startAt; i < endAt; i++) {
+     const block = blocks[i]
+     if (block === undefined) continue
+-    if (groupPart === 'reasoning' && block.kind !== 'reasoning') continue
+-    if (groupPart === 'response' && block.kind === 'reasoning') continue
++    if (part === 'reasoning' && block.kind !== 'reasoning') continue
++    if (part === 'response' && block.kind === 'reasoning') continue
+     switch (block.kind) {
+       case 'text':
+         rendered.push(
+@@ -94,20 +99,33 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
+           />,
+         )
+         break
+-      case 'reasoning':
++      case 'reasoning': {
+         if (block.text.trim() === '') break
++        let text = block.text
++        const first = i
++        if (fragment !== undefined) {
++          // A fragment already stops at intervening prose and at an observed Tool.
++          const parts = [text]
++          for (let next = i + 1; next < endAt; next++) {
++            const candidate = blocks[next]
++            if (candidate?.kind === 'reasoning' && candidate.text.trim() !== '') parts.push(candidate.text)
++          }
++          text = parts.join('\n\n')
++          i = endAt - 1
++        }
+         rendered.push(
+           <ProcessReasoning
+-            key={i}
++            key={first}
+             hidden={reasoningHidden}
+             reveal={revealProcess}
+             useGroupAction={useGroupAction}
+           >
+-            <ReasoningRow text={block.text} running={streaming && i === last} usePresentation={usePresentation}
++            <ReasoningRow text={text} running={streaming && i === last && (fragment === undefined || fragment.end === null)} usePresentation={usePresentation}
+               useDisclosure={useDisclosure} renderSlot={renderSlot} textInteractionSource={textInteractionSource} t={t} />
+           </ProcessReasoning>,
+         )
+         break
++      }
+       case 'image': {
+         // Consecutive image blocks share one gallery so several images tile
+         // into rows instead of each opening a one-image group of its own.
+@@ -116,7 +134,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
+         // the gallery under a shifted key.
+         const start = i
+         const group = [block]
+-        while (i + 1 < blocks.length) {
++        while (i + 1 < endAt) {
+           const next = blocks[i + 1]
+           if (next === undefined || next.kind !== 'image') break
+           group.push(next)
+@@ -149,9 +167,10 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
+     <div className={css.root} data-streaming={streaming || undefined}>
+       <div className={css.body}>
+         {rendered}
+-        {interrupted && (groupPart === undefined || groupPart === 'response'
+-          || !blocks.some(block => block.kind !== 'reasoning' && block.kind !== 'tool-call'))
+-          && <span className={css.stopped}>{t('message.stopped')}</span>}
++        {interrupted && (fragment === undefined
++          ? (groupPart === undefined || groupPart === 'response'
++            || !blocks.some(block => block.kind !== 'reasoning' && block.kind !== 'tool-call'))
++          : fragment.lastVisible) && <span className={css.stopped}>{t('message.stopped')}</span>}
+       </div>
+     </div>
+   )
+diff --git a/src/client/chat/AssistantNodeView.tsx b/src/client/chat/AssistantNodeView.tsx
+index ad5963c..1bcfd81 100644
+--- a/src/client/chat/AssistantNodeView.tsx
++++ b/src/client/chat/AssistantNodeView.tsx
+@@ -1,6 +1,7 @@
+ import { memo, useCallback, useMemo } from 'react'
+ import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+ import type { ChatFileMentions, ChatNodeViewProps, PresentationInjected, TurnTailOwnerProps } from '../contract/slots.ts'
++import { readAssistantFragment } from '../contract/assistant-fragments.ts'
+ import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+ 
+ /** Business readers owned by the assistant renderer's existing Slot registration. */
+@@ -38,8 +39,8 @@ export const AssistantNodeView = memo(function AssistantNodeView({
+     [fileMentions, owner, getFileTriggerProps],
+   )
+   const keepReplies = usePresentation(policy => policy.foldedReplies === 'all')
+-  // A kept reply row stays visible while the folded Turn hides its inline reasoning.
+-  const reasoningHidden = turnProcess !== undefined
++  // A standalone reasoning slice uses its seat's Fold policy, not another reply's inline policy.
++  const reasoningHidden = readAssistantFragment(groupPart) === undefined && turnProcess !== undefined
+     && turnProcess.foldable
+     && (keepReplies
+       ? groupPart !== 'reasoning'
+diff --git a/src/client/chat/ChatNodeSeat.tsx b/src/client/chat/ChatNodeSeat.tsx
+index 4efdb94..116df91 100644
+--- a/src/client/chat/ChatNodeSeat.tsx
++++ b/src/client/chat/ChatNodeSeat.tsx
+@@ -4,6 +4,8 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+ import type { ConversationLocationDataStore, ConversationTurnDataMap } from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import type { ChatNodeHookContext, ChatNodeOwnerProps, ChatFlowSlotProps, UsePresentation } from '../contract/slots.ts'
+ import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
++import { assistantPartIdentity, readAssistantFragment } from '../contract/assistant-fragments.ts'
++import { observedToolBlock } from './observed-tool.ts'
+ import type { ChatNode } from '../contract/chat-nodes.ts'
+ import type { ChatNodeStore } from '../contract/snapshot.ts'
+ import { isAtOrOutside } from '../contract/group-tree.ts'
+@@ -77,22 +79,28 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
+     && foldCompleted
+     && processPresentation.turn === processSpec.turn
+     && (processPresentation.turnStarted || processPresentation.turnClosed)
+-  // With every reply kept, an Assistant reply stays outside whole-Turn folding; its reasoning remains process content.
++  const fragment = readAssistantFragment(groupPart)
++  const part = fragment?.role ?? groupPart
++  // With every reply kept, each real reply range remains outside whole-Turn folding.
+   const replyRow = keepReplies
+     && routedNode?.kind === 'assistant-step'
+-    && groupPart !== 'reasoning'
+-    && hasAssistantReplyContent(routedNode.data.blocks)
++    && (fragment === undefined
++      ? part !== 'reasoning' && hasAssistantReplyContent(routedNode.data.blocks)
++      : fragment.role === 'response')
+   const processMember = routedNode !== undefined
+     && processWindowReady
+     && !replyRow
++    && !(fragment?.finalReply === true && !liveProcess
++      && routedNode.kind === 'assistant-step' && routedNode.data.step === processSpec.answerStep)
+     && !isAtOrOutside(routedNode, 'turn')
+     && routedNode.anchorSeq >= processSpec.processStartSeq
+     && (liveProcess || processSpec.answerAnchorSeq === null || routedNode.anchorSeq < processSpec.answerAnchorSeq
+-      || (groupPart === 'reasoning' && routedNode.kind === 'assistant-step' && routedNode.data.step === processSpec.answerStep))
++      || ((part === 'reasoning' || (fragment !== undefined && !fragment.finalReply))
++        && routedNode.kind === 'assistant-step' && routedNode.data.step === processSpec.answerStep))
+   const processAnswer = routedNode !== undefined
+     && processWindowReady
+     && !liveProcess
+-    && groupPart !== 'reasoning'
++    && (fragment === undefined ? part !== 'reasoning' : fragment.finalReply)
+     && routedNode.kind === 'assistant-step'
+     && routedNode.data.step === processSpec.answerStep
+   const ownsDisclosure = routedNode?.kind === 'turn-process' || processAnswer || replyRow
+@@ -143,12 +151,23 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
+     node, groupPart, cwd, openFile, inspectCall, forkAt,
+     loadImage, turnProcess,
+   ])
++  const renderObservedTool = useCallback<NonNullable<ChatNodeOwnerProps['renderObservedTool']>>((observation, observedDisclosure) => {
++    if (routedNode === undefined || owner === null) return null
++    const root = observedToolBlock(observation, routedNode)
++    if (root === undefined) return null
++    const toolNode: ChatNode<'tool-call'> = { ...routedNode, kind: 'tool-call', data: { root } }
++    return renderSlot('conversation.chat.node', { ...owner, inspectCall: undefined, node: toolNode }, {
++      entryKey: 'tool-call', hookContext: { ...hookContext, observedDisclosure }, fallback: null,
++    })
++  }, [owner, routedNode, renderSlot, hookContext])
+   if (routedNode === undefined || owner === null) return null
+   // Runtime dispatch owns the correlation: every Node's discriminant is the
+   // keyed-slot entry passed alongside that same Node. TypeScript does not
+   // distribute an object containing a union into a union of objects itself.
+-  const routedOwner = { ...owner, node: routedNode } as RoutedChatNodeOwner
+-  const flowKey = groupPart === undefined || groupPart === 'response' ? routedNode.key : JSON.stringify([routedNode.key, groupPart])
++  const routedOwner = { ...owner, node: routedNode, renderObservedTool } as RoutedChatNodeOwner
++  const fragmentPart = assistantPartIdentity(groupPart)
++  const flowKey = groupPart === undefined || groupPart === 'response' || fragment?.finalReply === true
++    ? routedNode.key : JSON.stringify([routedNode.key, fragmentPart])
+   return (
+     <div
+       ref={wrapperRef}
+@@ -157,7 +176,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
+       data-chat-flow-key={flowKey}
+       data-chat-paging-anchor={routedNode.kind !== 'turn-process' || undefined}
+       data-chat-node-key={routedNode.key}
+-      data-chat-group-part={groupPart}
++      data-chat-group-part={part}
+       data-chat-flow-kind={routedNode.kind}
+       data-chat-turn={turn}
+       data-turn-process-member={processMember || undefined}
+diff --git a/src/client/chat/observed-tool.ts b/src/client/chat/observed-tool.ts
+new file mode 100644
+index 0000000..0c5d70c
+--- /dev/null
++++ b/src/client/chat/observed-tool.ts
+@@ -0,0 +1,35 @@
++import type { ToolCallBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
++import { PartialArguments } from '@deepseek-ai/dsh-util-values'
++import type { ChatNode } from '../contract/chat-nodes.ts'
++import type { ObservedToolPresentation } from '../contract/observed-tool.ts'
++
++/** Translate fields into the existing native Tool renderer's input. Never append or simulate a tool event. */
++export function observedToolBlock(receipt: ObservedToolPresentation, node: ChatNode): ToolCallBlock | undefined {
++  if (node.location.kind !== 'step') return undefined
++  let argsRaw: string
++  try { argsRaw = JSON.stringify(receipt.args) ?? '' } catch { return undefined }
++  // The original ACP row still owns viewport identity and result disclosure.
++  const callId = `observed:${node.key}`
++  const time = node.location.step.start?.time ?? node.location.turn.start?.time ?? 0
++  const { toolName: name, state } = receipt
++  const args = argsRaw === '' ? PartialArguments.EMPTY : PartialArguments.fromText(argsRaw)
++  if (state === 'in_progress') return {
++    phase: 'start', name, argsRaw, args, callId, time,
++    turn: node.location.turn.turn, step: node.location.step.step, subCalls: [],
++  }
++  // BashRow's display codec consumes an explicit tail marker. In particular,
++  // never feed unmarked output: the native codec interprets that as exit 0.
++  if (name === 'bash' && state === 'completed'
++    && (!Number.isSafeInteger(receipt.exitCode) || receipt.output === undefined || receipt.error !== undefined)) return undefined
++  const output = name === 'bash' && state === 'completed'
++    ? `${receipt.output}\n[exit code: ${receipt.exitCode}]` : receipt.output
++  const error = state === 'cancelled' ? { name: 'Interrupted', code: 'interrupted' }
++    : state === 'failed' ? { name: 'ToolError', code: 'observed-tool-error', ...(receipt.error === undefined ? {} : { reason: receipt.error }) }
++      : undefined
++  const text = [output, receipt.error].filter((part): part is string => part !== undefined).join('\n')
++  return {
++    kind: 'tool-result', seq: node.anchorSeq, time, callId, name, args,
++    call: { name, argsRaw }, callTime: null, content: text === '' ? [] : [{ type: 'text', text }],
++    isError: state !== 'completed', ...(error === undefined ? {} : { error }), subCalls: [],
++  }
++}
+diff --git a/src/client/chat/render-entry.ts b/src/client/chat/render-entry.ts
+index 641f1bd..a87c104 100644
+--- a/src/client/chat/render-entry.ts
++++ b/src/client/chat/render-entry.ts
+@@ -1,6 +1,7 @@
+ /** Stable React identities for the two grouping reference kinds. */
+ import type { RenderEntry } from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import { assertNever } from '@deepseek-ai/dsh-util-values'
++import { assistantPartIdentity } from '../contract/assistant-fragments.ts'
+ 
+ /**
+  * Identify a rendering position independently of presentation mode.
+@@ -9,7 +10,7 @@ import { assertNever } from '@deepseek-ai/dsh-util-values'
+  */
+ export function chatRenderKey(entry: RenderEntry): string {
+   switch (entry.kind) {
+-    case 'node': return JSON.stringify(['node', entry.key, entry.groupPart ?? null])
++    case 'node': return JSON.stringify(['node', entry.key, assistantPartIdentity(entry.groupPart) ?? null])
+     case 'group': return JSON.stringify(['group', entry.key])
+     default: return assertNever(entry)
+   }
+diff --git a/src/client/contract/assistant-fragments.ts b/src/client/contract/assistant-fragments.ts
+new file mode 100644
+index 0000000..d40539a
+--- /dev/null
++++ b/src/client/contract/assistant-fragments.ts
+@@ -0,0 +1,38 @@
++import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
++
++/** Only the transcript render references are sliced; canonical Assistant data stays intact. */
++export interface AssistantFragment {
++  readonly role: 'reasoning' | 'response'
++  readonly start: number
++  /** null follows the growing end of a live Assistant node. */
++  readonly end: number | null
++  readonly finalReply: boolean
++  readonly lastVisible: boolean
++}
++
++export function assistantFragmentPart(fragment: AssistantFragment): string {
++  return `assistant-fragment:${fragment.role}:${fragment.start}:${fragment.end ?? 'tail'}:${+fragment.finalReply}:${+fragment.lastVisible}`
++}
++
++export function readAssistantFragment(part: string | undefined): AssistantFragment | undefined {
++  const match = part?.match(/^assistant-fragment:(reasoning|response):(\d+):(\d+|tail):([01]):([01])$/u)
++  if (match === undefined || match === null) return undefined
++  const start = Number(match[2])
++  const end = match[3] === 'tail' ? null : Number(match[3])
++  if (!Number.isSafeInteger(start) || (end !== null && (!Number.isSafeInteger(end) || end <= start))) return undefined
++  return { role: match[1] === 'reasoning' ? 'reasoning' : 'response', start, end,
++    finalReply: match[4] === '1', lastVisible: match[5] === '1' }
++}
++
++/** Settling or adding a later cut must not reset a fragment's open disclosure. */
++export function assistantPartIdentity(part: string | undefined): string | undefined {
++  const fragment = readAssistantFragment(part)
++  return fragment === undefined ? part
++    : fragment.role === 'reasoning' && fragment.start === 0 ? 'reasoning'
++    : `assistant-fragment:${fragment.role}:${fragment.start}`
++}
++
++export function assistantBlockRole(block: AssistantBlock): AssistantFragment['role'] | undefined {
++  if (block.kind === 'tool-call' || ((block.kind === 'text' || block.kind === 'reasoning') && block.text.trim() === '')) return undefined
++  return block.kind === 'reasoning' ? 'reasoning' : 'response'
++}
+diff --git a/src/client/contract/chat-nodes.ts b/src/client/contract/chat-nodes.ts
+index ea65a14..017543e 100644
+--- a/src/client/contract/chat-nodes.ts
++++ b/src/client/contract/chat-nodes.ts
+@@ -11,6 +11,17 @@ export interface ChatConversationViewNode extends ConversationViewNode {
+   readonly anchorSeq: number
+   readonly location: ConversationLocation
+   readonly visibility: 'visible' | 'hidden'
++  /** Optional display position before this Step's original Assistant stream block index. */
++  readonly beforeAssistantBlock?: number
++  /** View-only translation from compact Assistant blocks to their original stream indexes. */
++  readonly assistantBlockIndices?: 'dense' | readonly number[]
++  /** Summary-only activity for a Tool owned by an external runtime. */
++  readonly observedToolActivity?: {
++    readonly name: string
++    readonly title: string
++    readonly status: 'pending' | 'running' | 'settled'
++    readonly time: number
++  }
+   /**
+    * Group-tree position, visible or hidden; absence joins the surrounding step
+    * run. An `exchange` Node's Turn and every later Turn before the next opening
+diff --git a/src/client/contract/observed-tool.ts b/src/client/contract/observed-tool.ts
+new file mode 100644
+index 0000000..f3759a2
+--- /dev/null
++++ b/src/client/contract/observed-tool.ts
+@@ -0,0 +1,9 @@
++/** An external runtime's tool receipt, only for the Chat renderer. It has no Session or trajectory semantics. */
++export interface ObservedToolPresentation {
++  readonly toolName: string
++  readonly args: unknown
++  readonly state: 'in_progress' | 'completed' | 'failed' | 'cancelled'
++  readonly output?: string
++  readonly exitCode?: number
++  readonly error?: string
++}
+diff --git a/src/client/contract/slots.ts b/src/client/contract/slots.ts
+index 676bb3f..6525c19 100644
+--- a/src/client/contract/slots.ts
++++ b/src/client/contract/slots.ts
+@@ -1,5 +1,6 @@
+ /** Chat-owned Slot declarations and composed component props. */
+-import type { RefObject } from 'react'
++import type { ReactNode, RefObject } from 'react'
++import type { ObservedToolPresentation } from './observed-tool.ts'
+ import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+ import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
+ import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
+@@ -208,6 +209,7 @@ export interface ChatFlowInjected {
+ export interface ChatNodeHookContext {
+   readonly turnData: ConversationLocationDataStore<ConversationTurnDataMap> | undefined
+   readonly disclosureReset: ObservableSnapshot<number>
++  readonly observedDisclosure?: ReturnType<UseDisclosure>
+   readonly useGroupAction: UseGroupAction
+ }
+ 
+@@ -241,6 +243,8 @@ export interface ChatNodeOwnerProps {
+   cwd?: string | undefined
+   openFile: (path: string, options?: OpenFileOptions) => void
+   inspectCall: ((callId: ToolCallId) => void) | undefined
++  /** Reuse the native tool row for a display-only receipt; no DSH execution or trajectory is created. */
++  renderObservedTool?: (tool: ObservedToolPresentation, disclosure: ReturnType<UseDisclosure>) => ReactNode
+   forkAt: (seq: number) => void
+   /** Session-authorized image loader supplied by the Chat view. */
+   loadImage: MessageImageLoader
+diff --git a/src/client/conversation-nodes/assistant-placement.ts b/src/client/conversation-nodes/assistant-placement.ts
+new file mode 100644
+index 0000000..a2fee50
+--- /dev/null
++++ b/src/client/conversation-nodes/assistant-placement.ts
+@@ -0,0 +1,105 @@
++import type { NodeKey, NodeReference } from '@deepseek-ai/dsh-client-ui-conversation/client'
++import { assistantBlockRole, assistantFragmentPart, type AssistantFragment } from '../contract/assistant-fragments.ts'
++import type { ChatNode } from '../contract/chat-nodes.ts'
++
++/** Read only a real, engine-resolved Step; approximate/history-only records keep their own row. */
++function stepOf(node: ChatNode): number | undefined {
++  return node.location.kind === 'step' ? node.location.step.step : undefined
++}
++
++function validIndex(value: number | undefined): value is number {
++  return value !== undefined && Number.isSafeInteger(value) && value >= 0
++}
++
++function blockCut(assistant: ChatNode<'assistant-step'>, before: number): number | undefined {
++  const { blocks } = assistant.data
++  const indices = assistant.assistantBlockIndices
++  if (indices === undefined) return undefined
++  if (indices === 'dense') return before <= blocks.length ? before : undefined
++  if (indices.length !== blocks.length || before > (indices.at(-1) ?? -1) + 1) return undefined
++  const cut = indices.findIndex(index => index >= before)
++  return cut === -1 ? blocks.length : cut
++}
++
++function parts(
++  assistant: ChatNode<'assistant-step'>, key: NodeKey, tools: ReadonlyMap<number, readonly NodeKey[]>,
++): NodeReference[] {
++  const blocks = assistant.data.blocks
++  type Item = { readonly key: NodeKey; readonly fragment?: AssistantFragment }
++  const items: Item[] = []
++  let first = 0
++  function appendSpan(limit: number, isTail: boolean): void {
++    let start = first
++    let role: AssistantFragment['role'] | undefined
++    for (let index = first; index < limit; index++) {
++      const block = blocks[index]
++      const next = block === undefined ? undefined : assistantBlockRole(block)
++      if (next === undefined || next === role) continue
++      if (role !== undefined) items.push({ key, fragment: { role, start, end: index, finalReply: false, lastVisible: false } })
++      start = index
++      role = next
++    }
++    if (role !== undefined) items.push({ key, fragment: { role, start, end: isTail ? null : limit, finalReply: false, lastVisible: false } })
++    first = limit
++  }
++  for (const cut of [...tools.keys()].sort((a, b) => a - b)) {
++    appendSpan(cut, false)
++    for (const tool of tools.get(cut) ?? []) items.push({ key: tool })
++  }
++  appendSpan(blocks.length, true)
++  const lastVisible = items.findLastIndex(item => item.fragment !== undefined)
++  const finalReply = items.findLastIndex(item => item.fragment?.role === 'response')
++  return items.map((item, index) => item.fragment === undefined ? { kind: 'node', key: item.key }
++    : { kind: 'node', key: item.key, groupPart: assistantFragmentPart({
++      ...item.fragment, finalReply: index === finalReply, lastVisible: index === lastVisible,
++    }) })
++}
++
++/**
++ * Plan render occurrences in one unbroken process run of one Turn. All order changes
++ * use existing logical NodeKeys; an unmatched contribution keeps ordinary log order.
++ */
++export function planAssistantAttachments(
++  run: readonly NodeKey[], readNode: (key: NodeKey) => ChatNode,
++): ReadonlyMap<NodeKey, readonly NodeReference[]> {
++  const planned = new Map<NodeKey, readonly NodeReference[]>()
++  const assistants = new Map<number, NodeKey | null>()
++  const candidates: { key: NodeKey; node: ChatNode; step: number; before: number }[] = []
++  const rank = new Map<NodeKey, number>()
++  for (const [index, key] of run.entries()) {
++    rank.set(key, index)
++    const node = readNode(key)
++    const step = stepOf(node)
++    if (step === undefined) continue
++    if (node.kind === 'assistant-step') {
++      assistants.set(step, assistants.has(step) ? null : key)
++    } else if (validIndex(node.beforeAssistantBlock)) {
++      candidates.push({ key, node, step, before: node.beforeAssistantBlock })
++    }
++  }
++  for (const [step, assistantKey] of assistants) {
++    if (assistantKey === null) continue
++    const assistant = readNode(assistantKey)
++    if (assistant.kind !== 'assistant-step' || assistant.location.kind !== 'step'
++      || assistant.data.step !== step || assistant.data.turn !== assistant.location.turn.turn
++      || assistant.assistantBlockIndices === undefined
++      || assistant.data.blocks.some(block => block.kind === 'tool-call')) continue
++    const cuts = new Map<number, NodeKey[]>()
++    let pivot = assistantKey
++    for (const candidate of candidates) {
++      if (candidate.step !== step || candidate.node.location.kind !== 'step'
++        || candidate.node.location.turn.turn !== assistant.location.turn.turn) continue
++      const cut = blockCut(assistant, candidate.before)
++      if (cut === undefined) continue
++      const list = cuts.get(cut) ?? []
++      list.push(candidate.key)
++      cuts.set(cut, list)
++      if ((rank.get(candidate.key) ?? Infinity) < (rank.get(pivot) ?? Infinity)) pivot = candidate.key
++      planned.set(candidate.key, [])
++    }
++    if (cuts.size === 0) continue
++    planned.set(assistantKey, [])
++    planned.set(pivot, parts(assistant, assistantKey, cuts))
++  }
++  return planned
++}
+diff --git a/src/client/conversation-nodes/assistant.ts b/src/client/conversation-nodes/assistant.ts
+index 6afb0ef..6c3ffd9 100644
+--- a/src/client/conversation-nodes/assistant.ts
++++ b/src/client/conversation-nodes/assistant.ts
+@@ -76,6 +76,63 @@ function hasInterruptionEvidence(blocks: readonly AssistantBlock[]): boolean {
+   })
+ }
+ 
++/** Recover sparse source indexes only if the retained interrupted message agrees with the stream. */
++function interruptedBlockIndices(
++  stream: SessionEvent<'assistant/message'>['data']['stream'], blocks: readonly AssistantBlock[],
++): readonly number[] | undefined {
++  if (!Array.isArray(stream) || blocks.some(block => block.kind !== 'text' && block.kind !== 'reasoning')) return undefined
++  type Piece = { kind: 'text' | 'reasoning'; text: string; closed?: true }
++  const byIndex = new Map<number, Piece>()
++  const append = (index: number, kind: Piece['kind'], text: string): void => {
++    const previous = byIndex.get(index)
++    if (previous?.closed === true) return
++    byIndex.set(index, { kind, text: (previous?.kind === kind ? previous.text : '') + text })
++  }
++  for (const record of stream) {
++    if (record.type === 'text-chunks' || record.type === 'reasoning-chunks') {
++      append(record.index, record.type === 'text-chunks' ? 'text' : 'reasoning', record.texts.join(''))
++    } else if (record.type === 'chunk') {
++      const { chunk } = record
++      if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
++        append(chunk.index, chunk.type === 'text-delta' ? 'text' : 'reasoning', chunk.text)
++      } else if (chunk.type === 'block-start' && (chunk.blockType === 'text' || chunk.blockType === 'reasoning')) {
++        if (!byIndex.has(chunk.index)) byIndex.set(chunk.index, { kind: chunk.blockType, text: '' })
++      } else if (chunk.type === 'block-end' && (chunk.block.type === 'text' || chunk.block.type === 'reasoning')) {
++        if (byIndex.get(chunk.index)?.closed !== true) byIndex.set(chunk.index, { kind: chunk.block.type, text: chunk.block.text, closed: true })
++      }
++    }
++  }
++  const entries = [...byIndex].filter(([, block]) => block.text.trim() !== '')
++  return entries.length === blocks.length && entries.every(([source, part], index) => {
++    if (!Number.isSafeInteger(source) || source < 0 || (index > 0 && (entries[index - 1]?.[0] ?? -1) >= source)) return false
++    const block = blocks[index]
++    return (block?.kind === 'text' || block?.kind === 'reasoning') && block.kind === part.kind && block.text === part.text
++  }) ? entries.map(([index]) => index) : undefined
++}
++
++function sourceBlockIndices(state: AssistantState, data: AssistantChatData): 'dense' | readonly number[] | undefined {
++  const finalEvent = state.final?.event
++  if (finalEvent?.type === 'assistant/message') {
++    const { stream, interrupted } = finalEvent.data
++    if (interrupted === true) return interruptedBlockIndices(stream, data.blocks)
++    // BlockAssembler emits each seen index in first-appearance order. Only a
++    // monotonic, count-matching stream proves that these cut coordinates apply.
++    if (!Array.isArray(stream)) return undefined
++    const source = new Set<number>()
++    for (const record of stream) {
++      if (record.type === 'chunk') {
++        if ('index' in record.chunk) source.add(record.chunk.index)
++      } else source.add(record.index)
++    }
++    const indices = [...source]
++    if (indices.length !== data.blocks.length || indices.some((value, index) =>
++      !Number.isSafeInteger(value) || value < 0 || (index > 0 && (indices[index - 1] ?? -1) >= value))) return undefined
++    return indices.every((value, index) => value === index) ? 'dense' : indices
++  }
++  if (state.blocks.length === data.blocks.length) return 'dense'
++  return state.blocks.flatMap((block, index) => block === undefined ? [] : [index])
++}
++
+ function resetForRetry(state: AssistantState): AssistantState {
+   return {
+     ...initialState(state.turn, state.step),
+@@ -360,9 +417,13 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
+     // A successful message retains its live anchor alongside pending Tool calls.
+     const anchorSeq = (settled?.interrupted === true ? settled.seq : state.firstVisibleSeq ?? settled?.seq)
+       ?? context.matches[0]?.event.seq ?? 0
+-    return chatNode(context, 'assistant-step', anchorSeq, data, {
+-      visibility: settled?.interrupted === true || visible ? 'visible' : 'hidden',
+-    })
++    const assistantBlockIndices = sourceBlockIndices(state, data)
++    return {
++      ...chatNode(context, 'assistant-step', anchorSeq, data, {
++        visibility: settled?.interrupted === true || visible ? 'visible' : 'hidden',
++      }),
++      ...(assistantBlockIndices === undefined ? {} : { assistantBlockIndices }),
++    }
+   },
+ }
+ 
+diff --git a/src/client/conversation-nodes/process-activity.ts b/src/client/conversation-nodes/process-activity.ts
+index 81d0085..c7bbeb4 100644
+--- a/src/client/conversation-nodes/process-activity.ts
++++ b/src/client/conversation-nodes/process-activity.ts
+@@ -158,6 +158,17 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
+   }
+   for (const node of nodes) {
+     if (node.kind === 'tool-call') visit(node.data.root)
++    else if (node.observedToolActivity !== undefined) {
++      const observed = node.observedToolActivity
++      const kind = activity(observed.name)
++      if (observed.status !== 'settled' && observed.time >= runningTime) {
++        running = kind
++        preparing = observed.status === 'pending'
++        runningDetail = normalizeLiveToolDetail(observed.title)
++        runningTime = observed.time
++      }
++      counts.set(kind, (counts.get(kind) ?? 0) + 1)
++    }
+   }
+   if (running === undefined) runningDetail = liveReasoningDetail(nodes)
+   if (nodes.length > 0 && nodes.every(node => node.kind === 'context')) counts.set('context', nodes.length)
+diff --git a/src/client/conversation-nodes/process-groups.ts b/src/client/conversation-nodes/process-groups.ts
+index 2015694..ab7d13e 100644
+--- a/src/client/conversation-nodes/process-groups.ts
++++ b/src/client/conversation-nodes/process-groups.ts
+@@ -7,8 +7,10 @@ import type {
+ import type { ChatConversationViewNode, ChatNode } from '../contract/chat-nodes.ts'
+ import type { ProcessActivitySummary, ProcessGroupData } from '../contract/process-groups.ts'
+ import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
++import { assistantBlockRole, assistantPartIdentity, readAssistantFragment } from '../contract/assistant-fragments.ts'
+ import { isVisibleChatNode } from '../contract/chat-visibility.ts'
+ import { isAtOrOutside } from '../contract/group-tree.ts'
++import { planAssistantAttachments } from './assistant-placement.ts'
+ import { processActivity } from './process-activity.ts'
+ 
+ type ProcessInput = ConversationGroupInput<ChatConversationViewNode>
+@@ -45,9 +47,30 @@ function structureChanged(previous: ChatNode | undefined, current: ChatNode): bo
+     || turnOf(previous) !== turnOf(current)
+     || isVisibleChatNode(previous) !== isVisibleChatNode(current)
+     || previous.groupTree !== current.groupTree
++    || previous.beforeAssistantBlock !== current.beforeAssistantBlock
++    || (current.beforeAssistantBlock !== undefined
++      && (previous.location.kind !== current.location.kind
++        || (previous.location.kind === 'step' && current.location.kind === 'step' && previous.location.step.step !== current.location.step.step)))
+     || reasoning(previous) !== reasoning(current) || reply(previous) !== reply(current)
+ }
+ 
++function assistantShapeChanged(previous: ChatNode | undefined, current: ChatNode): boolean {
++  if (previous?.kind !== 'assistant-step' || current.kind !== 'assistant-step') return false
++  const before = previous.assistantBlockIndices
++  const after = current.assistantBlockIndices
++  if (before !== after && (!Array.isArray(before) || !Array.isArray(after)
++    || before.length !== after.length || before.some((index, offset) => index !== after[offset]))) return true
++  return previous.data.blocks.length !== current.data.blocks.length || current.data.blocks.some((block, index) => {
++    const prior = previous.data.blocks[index]
++    return prior === undefined || (prior.kind === 'tool-call') !== (block.kind === 'tool-call')
++      || assistantBlockRole(prior) !== assistantBlockRole(block)
++  })
++}
++
++function occurrenceKey(reference: NodeReference): string {
++  return JSON.stringify([reference.key, assistantPartIdentity(reference.groupPart) ?? null])
++}
++
+ function readNode(input: ProcessInput, key: NodeKey): ChatNode {
+   const node = input.readNode(key) as ChatNode | undefined
+   if (node === undefined) throw new Error(`Chat grouping input is missing Node ${key}`)
+@@ -67,7 +90,12 @@ class ProcessGroup {
+     const nodes = this.members.map(member => readNode(input, member.key))
+     const unchanged = nodes.length === this.nodes.length && nodes.every((node, index) => node === this.nodes[index])
+     const previous = this.snapshot.data
+-    const activity = unchanged && previous.closed === closed ? previous.summary : processActivity(nodes)
++    const activity = unchanged && previous.closed === closed ? previous.summary : processActivity(nodes.map((node, index) => {
++      const fragment = readAssistantFragment(this.members[index]?.groupPart)
++      return fragment === undefined || node.kind !== 'assistant-step' ? node : {
++        ...node, data: { ...node.data, blocks: node.data.blocks.slice(fragment.start, fragment.end ?? undefined) },
++      }
++    }))
+     const summary = closed ? { counts: activity.counts, running: undefined, runningDetail: '' } : activity
+     this.nodes = nodes
+     if (previous.closed !== closed || !sameSummary(previous.summary, summary)) {
+@@ -82,8 +110,10 @@ class ProcessGroup {
+ /** One Turn's grouping result and member lookup; summaries stay with their groups. */
+ class TurnGroups {
+   private groups = new Map<GroupKey, ProcessGroup>()
+-  private membership = new Map<NodeKey, GroupKey>()
++  private membership = new Map<NodeKey, Set<GroupKey>>()
++  private memberGroups = new Map<string, GroupKey>()
+   private roots = new Map<NodeKey, readonly RenderEntry[]>()
++  hasAnchors = false
+ 
+   constructor(readonly turn: number) {}
+ 
+@@ -98,8 +128,7 @@ class TurnGroups {
+   refresh(input: ProcessInput, changed: ReadonlySet<NodeKey>): GroupSnapshot<ProcessGroupData>[] {
+     const dirty = new Set<GroupKey>()
+     for (const node of changed) {
+-      const group = this.membership.get(node)
+-      if (group !== undefined) dirty.add(group)
++      for (const group of this.membership.get(node) ?? []) dirty.add(group)
+     }
+     const ended = input.timeline.turns.get(this.turn)?.status === 'closed'
+     if (ended) {
+@@ -120,8 +149,10 @@ class TurnGroups {
+   rebuild(input: ProcessInput, added: ReadonlySet<NodeKey>): { upserts: GroupSnapshot<ProcessGroupData>[]; removes: GroupKey[] } {
+     const roots = new Map<NodeKey, readonly RenderEntry[]>()
+     const groups = new Map<GroupKey, ProcessGroup>()
+-    const membership = new Map<NodeKey, GroupKey>()
+-    let pending: NodeReference[] = []
++    const membership = new Map<NodeKey, Set<GroupKey>>()
++    const memberGroups = new Map<string, GroupKey>()
++    let pending: { root: NodeKey; member: NodeReference }[] = []
++    let hasAnchors = false
+     const upserts: GroupSnapshot<ProcessGroupData>[] = []
+     const emit = (key: NodeKey, entry: RenderEntry): void => {
+       roots.set(key, [...roots.get(key) ?? [], entry])
+@@ -129,43 +160,81 @@ class TurnGroups {
+     const flush = (closed: boolean): void => {
+       const first = pending[0]
+       if (first === undefined) return
+-      const retained = this.extendedGroup(pending, added)
+-      const key = retained?.key ?? brandString<GroupKey>(JSON.stringify(['process', first.key, first.groupPart ?? null]))
++      const members = pending.map(item => item.member)
++      const retained = this.extendedGroup(members, added)
++      const key = retained?.key ?? brandString<GroupKey>(JSON.stringify(['process', first.member.key, assistantPartIdentity(first.member.groupPart) ?? null]))
+       const previous = this.groups.get(key)
+       const before = previous?.snapshot
+-      const group = previous !== undefined && sameMembers(previous.members, pending)
+-        ? previous : new ProcessGroup(key, this.turn, pending)
++      const group = previous !== undefined && sameMembers(previous.members, members)
++        ? previous : new ProcessGroup(key, this.turn, members)
+       group.refresh(input, closed || input.timeline.turns.get(this.turn)?.status === 'closed')
+       groups.set(group.key, group)
+-      emit(first.key, { kind: 'group', key: group.key })
+-      for (const member of pending) membership.set(member.key, group.key)
++      emit(first.root, { kind: 'group', key: group.key })
++      for (const member of members) {
++        const groupsForNode = membership.get(member.key) ?? new Set<GroupKey>()
++        groupsForNode.add(group.key)
++        membership.set(member.key, groupsForNode)
++        memberGroups.set(occurrenceKey(member), group.key)
++      }
+       if (group.snapshot !== before) upserts.push(group.snapshot)
+       pending = []
+     }
++    const getNode = (key: NodeKey): ChatNode => readNode(input, key)
++    let run: NodeKey[] = []
++    let runHasAnchors = false
++    const flushRun = (closed: boolean): void => {
++      const placed = runHasAnchors ? planAssistantAttachments(run, getNode) : undefined
++      for (const key of run) {
++        const refs = placed?.get(key)
++        if (refs !== undefined) {
++          for (const member of refs) {
++            const fragment = readAssistantFragment(member.groupPart)
++            if (fragment?.role === 'response') {
++              flush(true)
++              emit(key, member)
++            } else pending.push({ root: key, member })
++          }
++        } else {
++          const node = getNode(key)
++          if (node.kind === 'assistant-step') {
++            // Ordinary DSH grouping stays unchanged when there is no valid placement hint.
++            if (reasoning(node)) pending.push({ root: key, member: { kind: 'node', key, groupPart: 'reasoning' } })
++            if (reply(node)) {
++              flush(true)
++              emit(key, { kind: 'node', key, groupPart: 'response' })
++            }
++          } else pending.push({ root: key, member: { kind: 'node', key } })
++        }
++      }
++      flush(closed)
++      run = []
++      runHasAnchors = false
++    }
+     let previous: NodeKey | undefined
+     let followed = false
+     for (const key of input.readTurn(this.turn)) {
+       const position = readPosition(input, key)
+-      if (previous !== undefined && position.previous !== previous) flush(true)
++      if (previous !== undefined && position.previous !== previous) flushRun(true)
+       previous = key
+       followed = position.next !== undefined
+-      const node = readNode(input, key)
++      const node = getNode(key)
+       if (isAtOrOutside(node, 'process')) {
+-        flush(true)
++        flushRun(true)
+         emit(key, { kind: 'node', key })
+-      } else if (node.kind === 'assistant-step') {
+-        // One Node, two rows: reasoning joins the step run, a reply stands outside it.
+-        if (reasoning(node)) pending.push({ kind: 'node', key, groupPart: 'reasoning' })
+-        if (reply(node)) {
+-          flush(true)
+-          emit(key, { kind: 'node', key, groupPart: 'response' })
++      } else {
++        run.push(key)
++        if (node.beforeAssistantBlock !== undefined) {
++          runHasAnchors = true
++          hasAnchors = true
+         }
+-      } else pending.push({ kind: 'node', key })
++      }
+     }
+-    flush(followed)
++    flushRun(followed)
+     const removes = [...this.groups.keys()].filter(key => !groups.has(key))
+     this.groups = groups
+     this.membership = membership
++    this.memberGroups = memberGroups
++    this.hasAnchors = hasAnchors
+     this.roots = roots
+     return { upserts, removes }
+   }
+@@ -175,13 +244,13 @@ class TurnGroups {
+     const offset = members.findIndex(member => !added.has(member.key))
+     const first = members[offset]
+     if (first === undefined) return undefined
+-    const key = this.membership.get(first.key)
++    const key = this.memberGroups.get(occurrenceKey(first))
+     const previous = key === undefined ? undefined : this.groups.get(key)
+     if (previous === undefined || offset + previous.members.length > members.length) return undefined
+     for (let index = 0; index < previous.members.length; index++) {
+       const before = previous.members[index] as NodeReference
+       const after = members[offset + index] as NodeReference
+-      if (before.key !== after.key || before.groupPart !== after.groupPart) return undefined
++      if (occurrenceKey(before) !== occurrenceKey(after)) return undefined
+     }
+     for (let index = offset + previous.members.length; index < members.length; index++) {
+       if (!added.has((members[index] as NodeReference).key)) return undefined
+@@ -247,6 +316,8 @@ export class ProcessState {
+         const previousTurn = before === undefined ? undefined : turnOf(before)
+         if (previousTurn !== undefined) regroup.add(previousTurn)
+         if (turn !== undefined) regroup.add(turn)
++      } else if (turn !== undefined && this.turns.get(turn)?.hasAnchors === true && assistantShapeChanged(before, after)) {
++        regroup.add(turn)
+       }
+       if (turn !== undefined) touch(turn).add(after.key as NodeKey)
+     }

@@ -111,6 +111,40 @@ describe('P0: Baseline scaffold, config, ID tracking, and mock ACP server', () =
     }
   })
 
+  it('closes a stale handle and retries when a hot reload left the domain reserved', async () => {
+    let closed = 0
+    let opens = 0
+    const stale = { async close() { closed += 1 } }
+    const storageDomain = {
+      get(name: string) { return name === 'antigravity' ? stale : undefined },
+      async open() {
+        opens += 1
+        if (opens === 1) throw Object.assign(new Error("domain 'antigravity' is already open"), { code: 'already-open' })
+        return {
+          table: () => ({ async get() { return undefined }, async put() {}, async delete() {} }),
+          async close() {},
+        }
+      },
+    }
+    const store = await BindingStore.open({ get: () => storageDomain } as any)
+    try {
+      assert.equal(closed, 1, 'the stale handle must be closed before retrying')
+      assert.equal(opens, 2, 'the retry must re-open the persisted domain')
+      assert.ok(store instanceof BindingStore)
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('falls back to in-memory bindings when the domain stays reserved', async () => {
+    const storageDomain = {
+      async open() { throw Object.assign(new Error("domain 'antigravity' is already open"), { code: 'already-open' }) },
+    }
+    const store = await BindingStore.open({ get: () => storageDomain } as any)
+    assert.ok(store instanceof MemoryBindingStore)
+    await store.close()
+  })
+
   it('tracks forwarded messages by messageId set instead of fragile forwardedUserCount', async () => {
     const store = new MemoryBindingStore()
     const m1 = { id: 'msg-1', role: 'user', content: 'Hello' }

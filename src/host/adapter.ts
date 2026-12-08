@@ -25,6 +25,7 @@ import type {
   PermissionStatus,
   SessionBinding,
   SessionPermissionOverride,
+  UsageQuotaStatus,
 } from '../shared/types.ts'
 import type { AcpNewSessionOptions, SubprocessRuntimeLike } from './acp-process.ts'
 import type { BindingStoreLike } from './binding-store.ts'
@@ -36,13 +37,14 @@ import {
 import { isLocalDeployment } from './deployment.ts'
 import { AntigravityError, createLlmError } from './errors.ts'
 import {
+  permissionDecision,
   permissionLaunchFlags,
   readDshPermission,
   resolveEffectivePermission,
   sanitizeSessionOverride,
 } from './permission.ts'
 import type { SessionLogTarget } from './event-mapper.ts'
-import { ModelCatalog, readCatalog, type CatalogSnapshot, type CatalogStatus } from './model-catalog.ts'
+import { ModelCatalog, probeModelReasoning, type CatalogSnapshot, type CatalogStatus } from './model-catalog.ts'
 import {
   agentMessagePrompt,
   analyzePendingMessages,
@@ -61,6 +63,7 @@ import {
   type SessionBridgeLike,
   type UserQuestionsServiceLike,
 } from './native-session.ts'
+import { UsageQuotaTracker, fetchAgyUsageQuota } from './usage-quota.ts'
 
 const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const DEFAULT_MAX_CACHED_SESSIONS = 6
@@ -173,6 +176,7 @@ export class AntigravityAdapter extends LlmAdapter {
   private readonly optionMaxCachedSessions: number | undefined
 
   private readonly catalog = new ModelCatalog()
+  private readonly quota = new UsageQuotaTracker()
   private configGeneration = 0
   private lastConfig: AntigravityConfig
   private readonly sessionIdleTtlMs: number
@@ -266,6 +270,19 @@ export class AntigravityAdapter extends LlmAdapter {
       dsh,
       this.sessionPermissionOverrides.get(sessionId),
     )
+  }
+
+  /** Team-board writes never override a more restrictive live DSH or ACP permission. */
+  teamTaskWriteAccess(agent: AdapterAgentLike): 'deny' | 'ask' | 'allow' {
+    const dsh = readDshPermission(this.ctx, agent.session)
+    const live = this.getActiveSession(agent.id)
+    const effective = this.effectivePermissionFor(agent.id, agent)
+    if (!live || dsh.sandbox === 'read-only' || live.confirmedMode === 'plan'
+      || this.sessionModes.get(agent.id) === 'plan' || effective.mode === 'plan'
+      || permissionDecision(effective) === 'deny') return 'deny'
+    if (dsh.approval === 'never') return dsh.sandbox === 'danger-full-access' ? 'allow' : 'deny'
+    // With no verified full-access DSH policy, use the approval service, even for ACP auto-approve.
+    return 'ask'
   }
 
   /** Resolved DSH-vs-override permission plan plus live-process drift for one conversation. */
@@ -455,6 +472,9 @@ export class AntigravityAdapter extends LlmAdapter {
     const next = snapshotConfig(this.config)
     const prev = this.lastConfig
     this.lastConfig = next
+    // Read per probe, never a reason to discard the snapshot: a longer/shorter
+    // reuse window only decides when the NEXT discovery happens.
+    this.catalog.configure({ validateMs: next.catalogTtlMs })
 
     const allKeys = Object.keys(next) as (keyof AntigravityConfig)[]
     if (!allKeys.some(key => !sameValue(next[key], prev[key]))) {
@@ -466,7 +486,10 @@ export class AntigravityAdapter extends LlmAdapter {
     const discoveryChanged = DISCOVERY_CONFIG_KEYS.some(key => !sameValue(next[key], prev[key]))
     const resetCatalog = restartAll || discoveryChanged
 
-    if (resetCatalog) this.catalog.reset()
+    if (resetCatalog) {
+      this.catalog.reset()
+      this.quota.reset()
+    }
     // New values apply to conversations started after this change. Existing
     // conversations keep their launched process/bridges so saving settings can
     // never interrupt a running AGY turn; per-turn fields below are copied so
@@ -545,6 +568,27 @@ export class AntigravityAdapter extends LlmAdapter {
     return this.catalogStatus()
   }
 
+  usageStatus(): UsageQuotaStatus {
+    this.syncConfig()
+    return this.quota.status()
+  }
+
+  async refreshUsage(options?: { readonly auto?: boolean }): Promise<UsageQuotaStatus> {
+    this.syncConfig()
+    if (this.disposed) return this.quota.status()
+    const config = snapshotConfig(this.config)
+    return this.quota.refresh(async () => {
+      this.assertDeployment(config)
+      return fetchAgyUsageQuota({
+        runtime: this.ctx.subprocess,
+        binaryPath: config.binaryPath,
+        cwd: resolveDiscoveryWorkspace(config),
+        timeoutMs: config.requestTimeoutMs,
+        graceMs: config.stopGraceMs,
+      })
+    }, options)
+  }
+
   private async discoverCatalog(force: boolean): Promise<void> {
     const config = snapshotConfig(this.config)
     await this.catalog.discover({
@@ -573,16 +617,20 @@ export class AntigravityAdapter extends LlmAdapter {
           },
         })
         try {
-          if (this.hooks.verifyCatalogScope && firstScope !== await this.verifiedCatalogScope(executable, cwd, signal)) {
-            throw createLlmError('Antigravity authorization changed while discovering models. Retry discovery.', 'ACP_AUTH_REQUIRED')
-          }
           const version: unknown = session.process?.initializeResult?.agentInfo
-          return readCatalog({
+          const snapshot = await probeModelReasoning({
             configOptions: session.configOptions,
             supportsImage: session.promptCapabilities.image,
             contextWindow: session.contextWindow,
             version: version && typeof version === 'object' && 'version' in version ? version.version : undefined,
-          })
+          }, async (model, probeSignal) => {
+            await session.applySelection(model, undefined, probeSignal)
+            return session.configOptions
+          }, signal)
+          if (this.hooks.verifyCatalogScope && firstScope !== await this.verifiedCatalogScope(executable, cwd, signal)) {
+            throw createLlmError('Antigravity authorization changed while discovering models. Retry discovery.', 'ACP_AUTH_REQUIRED')
+          }
+          return snapshot
         } finally {
           await session.close()
         }
@@ -635,31 +683,48 @@ export class AntigravityAdapter extends LlmAdapter {
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     this.assertProvider(provider)
-    const { models, supportsImage } = await this.discover()
+    const cached = this.catalog.available()
+    if (cached === undefined) return this.catalogModels(await this.discover(), false)
+    // Stale-while-revalidate: the picker renders the last good catalogue at
+    // once (badged `Cached`), and agy is probed in the background only when the
+    // reuse window has actually run out.
+    if (!this.catalog.fresh()) void this.discoverCatalog(false).catch(() => undefined)
+    return this.catalogModels(cached, !this.catalog.fresh())
+  }
+
+  private catalogModels(snapshot: CatalogSnapshot, stale: boolean): readonly LlmModelInfo[] {
+    const { models, supportsImage } = snapshot
     const inputModalities = this.inputModalitiesFor(supportsImage)
-    const stale = this.catalog.status().status === 'stale'
     return models.map(({ id, name, description }) => ({
       id,
       name,
       description,
-      provider,
+      provider: PROVIDER_ID,
       inputModalities,
-      ...(stale ? { badge: { tone: 'warning', text: { en: 'Cached', zh: '缓存' } } } : {}),
+      ...(stale ? { badge: { tone: 'warning' as const, text: { en: 'Cached', zh: '缓存' } } } : {}),
     }))
   }
 
   override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     this.assertProvider(provider)
-    const { models, supportsImage, contextWindow } = await this.discover(signal)
-    const selected = models.find(candidate => candidate.id === model)
-    if (!selected) {
+    let snapshot = this.catalog.available()
+    if (snapshot === undefined || !this.catalog.fresh()) snapshot = await this.discover(signal)
+    let selected = snapshot.models.find(candidate => candidate.id === model)
+    if (selected === undefined) {
+      // The model is not in a snapshot we consider trustworthy, so ask agy once
+      // more before refusing: the catalogue may simply be older than the model.
+      await this.discoverCatalog(true)
+      snapshot = this.catalog.current()
+      selected = snapshot.models.find(candidate => candidate.id === model)
+    }
+    if (selected === undefined) {
       throw createLlmError('The selected Antigravity model is not in the catalog. Refresh the catalog and retry.', 'ACP_MODEL_UNAVAILABLE')
     }
     return {
       ...selected,
       provider,
-      inputModalities: this.inputModalitiesFor(supportsImage),
-      context: { contextWindow },
+      inputModalities: this.inputModalitiesFor(snapshot.supportsImage),
+      context: { contextWindow: snapshot.contextWindow },
     }
   }
 
@@ -847,10 +912,6 @@ export class AntigravityAdapter extends LlmAdapter {
           await session.close()
         }
 
-        const bridges = this.hooks.createBridges
-          ? await this.hooks.createBridges({ sessionId, agent, config, cwd })
-          : []
-
         const systemPromptAppend =
           config.enablePromptAppend && this.hooks.buildSystemPromptAppend
             ? await this.hooks.buildSystemPromptAppend({ sessionId, agent, config })
@@ -869,6 +930,9 @@ export class AntigravityAdapter extends LlmAdapter {
         }
 
         const permission = this.effectivePermissionFor(sessionId, agent)
+        const bridges = this.hooks.createBridges
+          ? await this.hooks.createBridges({ sessionId, agent, config, cwd })
+          : []
         try {
           session = await NativeAcpSession.start({
             runtime: this.ctx.subprocess,
@@ -954,23 +1018,29 @@ export class AntigravityAdapter extends LlmAdapter {
         this.assertGeneration(generation)
 
         // Commit forwardedMessageIds right at dispatch (after all generation & preflight checks pass)
-        const nextForwardedIds = [...new Set([...forwardedSet, ...pendingKeys])]
         const lastSig = messageSignature(pendingHumanMessages.at(-1)!)
-        const requestedMode = this.sessionModes.get(sessionId) ?? binding?.mode
         session.assertSelection(options.model, options.reasoningEffort)
         if (options.signal?.aborted) throw createLlmError('Antigravity generation was cancelled.', 'ACP_CANCELLED')
-        const updatedBinding: SessionBinding = {
-          ...(binding ?? {}),
-          agySessionId: session.sessionId,
-          cwd,
-          forwardedMessageIds: nextForwardedIds,
-          lastUserSignature: lastSig,
-          ...(requestedMode ? { mode: requestedMode } : {}),
-          contextWindow: session.contextWindow,
-          ...(session.tier ? { tier: session.tier } : {}),
-          ...(session.title ? { title: session.title } : {}),
-        }
-        await this.store.put(sessionId, updatedBinding)
+        const readySession = session
+        const staged = new Set<string>()
+        let previousSignature: string | undefined
+        await this.store.update(sessionId, current => {
+          const ids = new Set([...(current?.forwardedMessageIds ?? []), ...forwardedSet])
+          previousSignature = current?.lastUserSignature
+          for (const key of pendingKeys) if (!ids.has(key)) { ids.add(key); staged.add(key) }
+          const mode = this.sessionModes.get(sessionId) ?? current?.mode
+          return {
+            ...current,
+            agySessionId: readySession.sessionId,
+            cwd,
+            forwardedMessageIds: [...ids],
+            lastUserSignature: lastSig,
+            ...(mode ? { mode } : {}),
+            contextWindow: readySession.contextWindow,
+            ...(readySession.tier ? { tier: readySession.tier } : {}),
+            ...(readySession.title ? { title: readySession.title } : {}),
+          }
+        })
         try {
           this.assertGeneration(generation)
           session.assertSelection(options.model, options.reasoningEffort)
@@ -978,9 +1048,10 @@ export class AntigravityAdapter extends LlmAdapter {
         } catch (error) {
           // Storage may yield between selection and dispatch. No prompt has been attempted;
           // remove this turn's staged watermark so a fresh attempt is possible.
-          await this.store.patch(sessionId, {
-            forwardedMessageIds: [...forwardedSet],
-            lastUserSignature: binding?.lastUserSignature,
+          await this.store.update(sessionId, current => current && {
+            ...current,
+            forwardedMessageIds: current.forwardedMessageIds.filter(key => !staged.has(key)),
+            lastUserSignature: current.lastUserSignature === lastSig ? previousSignature : current.lastUserSignature,
           }).catch(() => this.ctx.logger?.warn?.('Could not roll back an unsent Antigravity prompt watermark.'))
           throw error
         }

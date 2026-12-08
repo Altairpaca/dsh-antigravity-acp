@@ -6,7 +6,7 @@ import type { AntigravityConfig } from './config.ts'
 import { AntigravityError } from './errors.ts'
 import type { AcpConfigOption, AcpPromptBlock } from './model-utils.ts'
 
-const PACKAGE_VERSION = '0.2.0'
+const PACKAGE_VERSION = '0.3.0'
 const MAX_STDERR_BYTES = 16 * 1024
 
 export interface SubprocessLike {

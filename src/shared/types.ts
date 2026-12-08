@@ -19,9 +19,15 @@ export interface AntigravityToolCallRecord {
   readonly toolCallId: string
   readonly title: string
   readonly kind: string
+  /** ACP programmatic name; separate from the free-form title. */
+  readonly toolName?: string
+  readonly mcpServer?: string
+  /** Insert before this assistant block (zero-based); absent in legacy snapshots. */
+  readonly beforeBlock?: number
   readonly status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
   readonly input?: unknown
   readonly output?: string
+  readonly outputTruncated?: boolean
   readonly diff?: AntigravityToolDiff
   readonly locations?: readonly AntigravityToolLocation[]
   readonly exitCode?: number
@@ -207,4 +213,34 @@ export interface DshProviderModels {
 export interface SubagentModelCatalog {
   readonly agy: readonly AntigravityModelInfo[]
   readonly dsh: readonly DshProviderModels[]
+  /** True when the AGY list is the last good snapshot rather than a fresh probe. */
+  readonly stale?: boolean
+  readonly updatedAt?: number | null
+}
+
+export interface UsageQuotaBucket {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  readonly window?: string
+  readonly remainingFraction: number | null
+  readonly resetTime?: string | null
+  readonly disabled?: boolean
+}
+
+export interface UsageQuotaGroup {
+  readonly name: string
+  readonly description?: string
+  readonly buckets: readonly UsageQuotaBucket[]
+}
+
+export type UsageQuotaState = 'idle' | 'refreshing' | 'ready' | 'stale' | 'unavailable'
+
+export interface UsageQuotaStatus {
+  readonly status: UsageQuotaState
+  readonly checkedAt: number | null
+  readonly updatedAt: number | null
+  readonly errorCode: string | null
+  readonly description: string | null
+  readonly groups: readonly UsageQuotaGroup[]
 }

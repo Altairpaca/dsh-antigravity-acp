@@ -3,8 +3,12 @@
  * Faithful mock ACP server matching verified `agy acp 1.5.25` wire contracts.
  * Communicates over stdio using NDJSON JSON-RPC 2.0.
  */
+import { spawn } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+
+type MockMcpSpec = { name: string; url?: string; headers?: Array<{ name: string; value: string }>;
+  command?: string; args?: string[]; env?: Array<{ name: string; value: string }> }
 
 interface JsonRpcRequest {
   jsonrpc: '2.0'
@@ -24,7 +28,7 @@ interface MockSessionState {
   thoughtLevel: string
   systemPromptAppend: string
   additionalDirectories: string[]
-  mcpServers: Array<{ name: string; url?: string; headers?: Array<{ name: string; value: string }> }>
+  mcpServers: MockMcpSpec[]
   turns: string[]
   usedTokens: number
   contextWindow: number
@@ -146,11 +150,26 @@ function sessionResponsePayload(session: MockSessionState) {
 }
 
 async function callMcpServer(
-  server: { name: string; url?: string; headers?: Array<{ name: string; value: string }> },
+  server: MockMcpSpec,
   method: string,
   params: Record<string, unknown>,
 ): Promise<unknown> {
-  if (!server.url) throw new Error(`MCP server "${server.name}" has no url`)
+  const payload = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+  if (server.command) {
+    const child = spawn(server.command, server.args ?? [], { stdio: ['pipe', 'pipe', 'ignore'],
+      env: { ...process.env, ...Object.fromEntries((server.env ?? []).map(({ name, value }) => [name, value])) } })
+    const lines = createInterface({ input: child.stdout })
+    try {
+      const reply = new Promise<string>((resolve, reject) => {
+        lines.once('line', resolve)
+        child.once('error', reject)
+        child.once('exit', () => reject(new Error('stdio MCP exited before its reply')))
+      })
+      child.stdin.write(payload + '\n')
+      return JSON.parse(await reply)
+    } finally { lines.close(); child.stdin.end(); child.kill() }
+  }
+  if (!server.url) throw new Error(`MCP server "${server.name}" has no url or command`)
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   for (const h of server.headers ?? []) {
     headers[h.name] = h.value
@@ -158,7 +177,7 @@ async function callMcpServer(
   const response = await fetch(server.url, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    body: payload,
   })
   return response.json()
 }
