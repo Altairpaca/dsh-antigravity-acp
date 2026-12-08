@@ -45,6 +45,7 @@ const EFFECT_OF: Record<string, ConfigEffect> = {
   mcpGatewayAllowedPlugins: 'next-conversation',
   subagentProviderEnabled: 'next-conversation',
   subagentDefaultMode: 'next-conversation',
+  teamMcpMode: 'next-conversation',
   subagentModels: 'next-conversation',
   bridgeAllowedRoutes: 'next-conversation',
   subagentRoute: 'next-conversation',
@@ -55,6 +56,7 @@ const EFFECT_OF: Record<string, ConfigEffect> = {
   requestTimeoutMs: 'next-conversation',
   stopGraceMs: 'next-conversation',
   contextWindow: 'next-conversation',
+  catalogTtlMs: 'next-turn',
   maxPromptBytes: 'next-turn',
   sessionIdleTtlMs: 'next-turn',
   maxCachedSessions: 'next-turn',
@@ -78,6 +80,7 @@ const GROUP_OF: Record<string, ConfigGroup> = {
   mcpGatewayAllowedPlugins: 'defaults',
   subagentProviderEnabled: 'subagents',
   subagentDefaultMode: 'subagents',
+  teamMcpMode: 'subagents',
   subagentModels: 'subagents',
   bridgeAllowedRoutes: 'subagents',
   subagentRoute: 'subagents',
@@ -86,6 +89,7 @@ const GROUP_OF: Record<string, ConfigGroup> = {
   requestTimeoutMs: 'advanced',
   stopGraceMs: 'advanced',
   contextWindow: 'advanced',
+  catalogTtlMs: 'advanced',
   maxPromptBytes: 'advanced',
   sessionIdleTtlMs: 'advanced',
   maxCachedSessions: 'advanced',
@@ -109,6 +113,7 @@ const KIND_OF: Record<string, ConfigFieldKind> = {
   mcpGatewayAllowedPlugins: 'string-list',
   subagentProviderEnabled: 'checkbox',
   subagentDefaultMode: 'text',
+  teamMcpMode: 'text',
   subagentModels: 'string-list',
   bridgeAllowedRoutes: 'route-list',
   subagentRoute: 'text',
@@ -117,6 +122,7 @@ const KIND_OF: Record<string, ConfigFieldKind> = {
   requestTimeoutMs: 'number',
   stopGraceMs: 'number',
   contextWindow: 'number',
+  catalogTtlMs: 'number',
   maxPromptBytes: 'number',
   sessionIdleTtlMs: 'number',
   maxCachedSessions: 'number',
@@ -183,6 +189,7 @@ describe('config metadata completeness', () => {
         'requestTimeoutMs',
         'stopGraceMs',
         'contextWindow',
+        'catalogTtlMs',
         'maxPromptBytes',
         'sessionIdleTtlMs',
         'maxCachedSessions',
@@ -215,7 +222,7 @@ describe('DEFAULT_CONFIG defaults for the permission/pool fields', () => {
     assert.equal(DEFAULT_CONFIG.maxPromptBytes, DEFAULT_MAX_PROMPT_BYTES)
     // Opt-in forwarding (added after the first dev-spec revision) defaults off.
     if ('forwardAgentMessages' in DEFAULT_CONFIG) {
-      assert.equal(DEFAULT_CONFIG.forwardAgentMessages, false)
+      assert.equal(DEFAULT_CONFIG.forwardAgentMessages, true)
     }
   })
 

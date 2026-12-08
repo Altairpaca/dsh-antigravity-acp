@@ -30,7 +30,7 @@ const profileValue: Record<string, unknown> = {
   defaultMode: 'default', additionalDirectories: [], enableMcpGateway: true, enablePromptAppend: true,
   mcpGatewayAllowWrite: false, mcpGatewayAllowedPlugins: ['dsh-memory'],
   subagentProviderEnabled: true, subagentDefaultMode: 'one-shot',
-  subagentModels: ['mock-model', 'saved-model'],
+  subagentModels: ['mock-model', 'saved-model'], teamMcpMode: 'off',
   bridgeAllowedRoutes: ['deepseek/deepseek-chat', 'legacy/model@high'], subagentRoute: '',
   subagentRoleRoutes: {}, forwardAgentMessages: false, allowNonLocalhost: false, generateTitle: false, showToolUpdates: true,
   contextWindow: 200_000, maxPromptBytes: 100_000, sessionIdleTtlMs: 900_000, maxCachedSessions: 6,
@@ -199,8 +199,34 @@ async function setup(dom: JSDOM, language: Locale, route: Handler) {
   }
 }
 
+const usageQuota = {
+  status: 'ready',
+  checkedAt: 1_000,
+  updatedAt: 1_000,
+  errorCode: null,
+  description: 'Quota summary',
+  groups: [
+    {
+      name: 'Gemini Models',
+      description: 'Models within this group: Gemini 4 Hydrogen',
+      buckets: [
+        { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 0.96, resetTime: '2026-12-07T15:05:05Z' },
+        { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.49, resetTime: '2026-12-13T01:29:13Z' },
+      ],
+    },
+    {
+      name: 'Claude and GPT models',
+      buckets: [
+        { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0, resetTime: '2026-12-12T03:04:08Z' },
+        { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remainingFraction: null, disabled: true },
+      ],
+    },
+  ],
+}
 const defaults: Handler = req => {
   if (req.path === 'catalog-status') return json(catalog)
+  if (req.path === 'usage-status') return json(usageQuota)
+  if (req.path === 'usage-refresh' && req.method === 'POST') return json(usageQuota)
   if (req.path === 'mode' && req.method === 'GET') return json(modeState())
   if (req.path === 'permission' && req.method === 'GET') return json(permissionState())
   if (req.path === 'permission' && req.method === 'POST') {
@@ -221,8 +247,8 @@ describe('P1: native Antigravity settings render and writes', () => {
     assert.deepEqual([...host.querySelectorAll('[role=tab]')].map(tab => tab.textContent),
       ['连接与模型', '默认行为', '当前会话', '子代理', '高级与诊断'])
     assert.deepEqual([...formNamespaces], ['antigravity'])
-    assert.deepEqual(requests.map(req => req.path).sort(), ['catalog-status', 'session'],
-      'the connection tab loads the catalog and the Host-authoritative session state')
+    assert.deepEqual(requests.map(req => req.path).sort(), ['catalog-status', 'session', 'usage-status'],
+      'the connection tab loads the catalog, quota status, and the Host-authoritative session state')
     const effects = new Set([...host.querySelectorAll('[data-effect]')].map(el => el.getAttribute('data-effect')))
     assert.deepEqual([...effects].sort(), ['catalog', 'next-conversation', 'next-turn'])
     assert.match(host.textContent ?? '', /下个 AGY 对话生效/)
@@ -240,7 +266,7 @@ describe('P1: native Antigravity settings render and writes', () => {
         assert.ok(field.querySelector('input, select, textarea, button'), `${key} is editable, not read-only text`)
       }
     }
-    assert.deepEqual([...seen].sort(), CONFIG_FIELDS.map(field => field.key).sort())
+    assert.deepEqual([...seen].sort(), CONFIG_FIELDS.filter(field => !field.legacy).map(field => field.key).sort())
     assert.ok(panel().textContent?.includes('Mock model') === false, 'the advanced tab is the active one')
 
     const tab = byText('[role=tab]', '连接与模型')
@@ -346,15 +372,14 @@ describe('P1: native Antigravity settings render and writes', () => {
     })
   })
 
-  it('renders subagent models and DSH routes as checkbox lists and saves the full arrays', async () => fixture('en', defaults, async state => {
+  it('uses native subagent routing, hides legacy settings and can save Team MCP and reverse bridge choices', async () => fixture('en', defaults, async state => {
     await state.open('Subagents')
     await state.settle()
-    const modelList = state.panel().querySelector<HTMLElement>('[data-agy-model-list]')!
-    assert.ok(modelList)
-    assert.equal(modelList.querySelectorAll('select').length, 0, 'models are checkboxes, not a dropdown')
-    assert.equal(modelList.querySelectorAll('input[type=checkbox]').length, 3)
-    assert.match(modelList.textContent ?? '', /Not in the current directory/)
-    assert.ok(modelList.querySelector('[data-model-id="saved-model"]'), 'a saved-but-offline id stays visible')
+    assert.match(state.panel().textContent ?? '', /DSH’s native subagent tool/)
+    assert.ok(!state.panel().querySelector('[data-field="subagentModels"], [data-field="subagentProviderEnabled"], [data-field="subagentDefaultMode"]'))
+    const team = state.panel().querySelector<HTMLSelectElement>('[data-field="teamMcpMode"] select')!
+    assert.equal(team.value, 'off')
+    assert.deepEqual([...team.options].map(option => option.value), ['off', 'read-only', 'collaborate'])
 
     const routeList = state.panel().querySelector<HTMLElement>('[data-agy-route-list]')!
     assert.ok(routeList)
@@ -368,12 +393,12 @@ describe('P1: native Antigravity settings render and writes', () => {
     assert.ok(advanced.querySelector('[data-field="subagentRoute"]'))
     assert.ok(advanced.querySelector('[data-field="subagentRoleRoutes"]'))
 
-    await act(async () => modelList.querySelector<HTMLInputElement>('[data-model-id="new-model"] input')!.click())
+    await state.choose('[data-field="teamMcpMode"] select', 'collaborate')
     await act(async () => routeList.querySelector<HTMLInputElement>('[data-route="deepseek/deepseek-reasoner"] input')!.click())
     await act(async () => state.byText('button', 'Save profile settings').click())
     assert.deepEqual(state.writes.at(-1), {
       operations: [
-        { op: 'set', path: ['subagentModels'], value: ['mock-model', 'saved-model', 'new-model'] },
+        { op: 'set', path: ['teamMcpMode'], value: 'collaborate' },
         { op: 'set', path: ['bridgeAllowedRoutes'], value: ['deepseek/deepseek-chat', 'legacy/model@high', 'deepseek/deepseek-reasoner'] },
       ],
       revision: 7,

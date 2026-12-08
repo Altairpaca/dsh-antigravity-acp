@@ -3,11 +3,16 @@ import { resolve } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import {
   ACP_MODES,
+  DEFAULT_CATALOG_VALIDATE_MS,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_PROMPT_BYTES,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_STOP_GRACE_MS,
+  MAX_CATALOG_VALIDATE_MS,
+  MIN_CATALOG_VALIDATE_MS,
+  TEAM_MCP_MODES,
   type AcpMode,
+  type TeamMcpMode,
 } from '../shared/constants.ts'
 import { CONFIG_FIELDS } from '../shared/config-meta.ts'
 import type { PermissionApproval, SubagentRoleRoute } from '../shared/types.ts'
@@ -30,6 +35,8 @@ export interface AntigravityConfig {
   requestTimeoutMs: number
   stopGraceMs: number
   contextWindow: number
+  /** Reuse window for a discovered model catalogue before agy is probed again. */
+  catalogTtlMs: number
   maxPromptBytes: number
   sessionIdleTtlMs: number
   maxCachedSessions: number
@@ -39,6 +46,7 @@ export interface AntigravityConfig {
   subagentRoleRoutes: Record<string, string>
   subagentProviderEnabled: boolean
   subagentDefaultMode: 'one-shot' | 'continuable'
+  teamMcpMode: TeamMcpMode
   enablePromptAppend: boolean
   enableMcpGateway: boolean
   mcpGatewayAllowWrite: boolean
@@ -54,13 +62,14 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   allowNonLocalhost: false,
   generateTitle: false,
   showToolUpdates: true,
-  forwardAgentMessages: false,
+  forwardAgentMessages: true,
   defaultMode: 'default',
   permissionFollowDsh: true,
   permissionOverrideApproval: 'dsh',
   requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
   stopGraceMs: DEFAULT_STOP_GRACE_MS,
   contextWindow: DEFAULT_CONTEXT_WINDOW,
+  catalogTtlMs: DEFAULT_CATALOG_VALIDATE_MS,
   maxPromptBytes: DEFAULT_MAX_PROMPT_BYTES,
   sessionIdleTtlMs: 15 * 60 * 1000,
   maxCachedSessions: 6,
@@ -70,10 +79,17 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   subagentRoleRoutes: {},
   subagentProviderEnabled: true,
   subagentDefaultMode: 'one-shot',
+  teamMcpMode: 'off',
   enablePromptAppend: true,
   enableMcpGateway: true,
   mcpGatewayAllowWrite: false,
-  mcpGatewayAllowedPlugins: ['dsh-memory'],
+  mcpGatewayAllowedPlugins: [
+    'dsh-memory',
+    'dsh-tool-cordis',
+    'dsh-plugin-market',
+    'dsh-plugin-manager',
+    'dsh-tool-skill',
+  ],
   additionalDirectories: [],
 }
 
@@ -90,6 +106,7 @@ export const Config = z.object({
   permissionFollowDsh: z.boolean().default(DEFAULT_CONFIG.permissionFollowDsh).volatile(),
   permissionOverrideApproval: z.union(['dsh', 'allow', 'deny']).default(DEFAULT_CONFIG.permissionOverrideApproval).volatile(),
   requestTimeoutMs: z.natural().default(DEFAULT_CONFIG.requestTimeoutMs).volatile(),
+  catalogTtlMs: z.natural().default(DEFAULT_CONFIG.catalogTtlMs).volatile(),
   stopGraceMs: z.natural().default(DEFAULT_CONFIG.stopGraceMs).volatile(),
   contextWindow: z.natural().default(DEFAULT_CONFIG.contextWindow).volatile(),
   maxPromptBytes: z.natural().default(DEFAULT_CONFIG.maxPromptBytes).volatile(),
@@ -101,6 +118,7 @@ export const Config = z.object({
   subagentRoleRoutes: z.dict(z.string()).default({}).volatile(),
   subagentProviderEnabled: z.boolean().default(DEFAULT_CONFIG.subagentProviderEnabled).volatile(),
   subagentDefaultMode: z.union(['one-shot', 'continuable']).default(DEFAULT_CONFIG.subagentDefaultMode).volatile(),
+  teamMcpMode: z.union([...TEAM_MCP_MODES]).default(DEFAULT_CONFIG.teamMcpMode).volatile(),
   enablePromptAppend: z.boolean().default(DEFAULT_CONFIG.enablePromptAppend).volatile(),
   enableMcpGateway: z.boolean().default(DEFAULT_CONFIG.enableMcpGateway).volatile(),
   mcpGatewayAllowWrite: z.boolean().default(DEFAULT_CONFIG.mcpGatewayAllowWrite).volatile(),
@@ -225,6 +243,10 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     requestTimeoutMs: positiveInt(config.requestTimeoutMs, DEFAULT_CONFIG.requestTimeoutMs),
     stopGraceMs: positiveInt(config.stopGraceMs, DEFAULT_CONFIG.stopGraceMs),
     contextWindow: positiveInt(config.contextWindow, DEFAULT_CONFIG.contextWindow),
+    catalogTtlMs: Math.min(MAX_CATALOG_VALIDATE_MS, Math.max(
+      MIN_CATALOG_VALIDATE_MS,
+      nonNegativeInt(config.catalogTtlMs, DEFAULT_CONFIG.catalogTtlMs),
+    )),
     maxPromptBytes: positiveInt(config.maxPromptBytes, DEFAULT_CONFIG.maxPromptBytes),
     sessionIdleTtlMs: nonNegativeInt(config.sessionIdleTtlMs, DEFAULT_CONFIG.sessionIdleTtlMs),
     maxCachedSessions: nonNegativeInt(config.maxCachedSessions, DEFAULT_CONFIG.maxCachedSessions),
@@ -234,6 +256,7 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     subagentRoleRoutes: { ...(config.subagentRoleRoutes ?? {}) },
     subagentProviderEnabled: config.subagentProviderEnabled ?? DEFAULT_CONFIG.subagentProviderEnabled,
     subagentDefaultMode: config.subagentDefaultMode === 'continuable' ? 'continuable' : 'one-shot',
+    teamMcpMode: config.teamMcpMode === 'read-only' || config.teamMcpMode === 'collaborate' ? config.teamMcpMode : 'off',
     enablePromptAppend: config.enablePromptAppend ?? DEFAULT_CONFIG.enablePromptAppend,
     enableMcpGateway: config.enableMcpGateway ?? DEFAULT_CONFIG.enableMcpGateway,
     mcpGatewayAllowWrite: config.mcpGatewayAllowWrite ?? DEFAULT_CONFIG.mcpGatewayAllowWrite,

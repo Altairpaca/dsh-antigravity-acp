@@ -1,11 +1,16 @@
+import { RequestError } from '@agentclientprotocol/sdk'
 import type { LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
-import { DEFAULT_CONTEXT_WINDOW } from '../shared/constants.ts'
+import {
+  DEFAULT_CATALOG_VALIDATE_MS,
+  DEFAULT_CONTEXT_WINDOW,
+  MAX_CATALOG_VALIDATE_MS,
+  MIN_CATALOG_VALIDATE_MS,
+} from '../shared/constants.ts'
 import { AntigravityError, createLlmError, type AntigravityErrorCode } from './errors.ts'
 import { currentModelId, findSelectOption, optionEntries, reasoningMetadata } from './model-utils.ts'
 
-const FRESH_MS = 30_000
-const SNAPSHOT_MS = 2 * 60_000
-const RETRY_COOLDOWN_MS = 5_000
+/** After a failed probe, wait this long before asking agy again. */
+const FAILURE_RETRY_MS = 60_000
 
 interface CatalogModel {
   readonly id: string
@@ -31,14 +36,20 @@ export interface CatalogStatus {
   readonly defaultModel: { readonly id: string; readonly name: string } | null
   readonly errorCode: AntigravityErrorCode | null
   readonly cliVersion: string | null
+  /** Age of the last good snapshot; `null` before the first successful probe. */
+  readonly ageMs: number | null
+  /** True when the snapshot is older than the validate window or a probe failed. */
+  readonly stale: boolean
 }
 
-export function readCatalog(state: {
-  configOptions: unknown
-  supportsImage: boolean
-  contextWindow: number
-  version: unknown
-}): CatalogSnapshot {
+interface CatalogState {
+  readonly configOptions: unknown
+  readonly supportsImage: boolean
+  readonly contextWindow: number
+  readonly version: unknown
+}
+
+export function readCatalog(state: CatalogState): CatalogSnapshot {
   const modelOption = findSelectOption(state.configOptions, 'model')
   const defaultModel = currentModelId(modelOption)
   const entries = optionEntries(modelOption)
@@ -61,6 +72,43 @@ export function readCatalog(state: {
     cliVersion: typeof state.version === 'string' && /^[0-9][0-9A-Za-z.+-]{0,63}$/.test(state.version)
       ? state.version : null,
   }
+}
+
+/** Enrich the initial catalog by switching models in a disposable, prompt-free ACP session. */
+export async function probeModelReasoning(
+  state: CatalogState,
+  selectModel: (id: string, signal: AbortSignal) => Promise<unknown>,
+  signal: AbortSignal,
+): Promise<CatalogSnapshot> {
+  signal.throwIfAborted()
+  const snapshot = readCatalog(state)
+  if (!snapshot.defaultModel) return snapshot
+
+  const models = [...snapshot.models]
+  for (const [index, model] of models.entries()) {
+    if (model.id === snapshot.defaultModel) continue
+    signal.throwIfAborted()
+    let configOptions: unknown
+    try {
+      configOptions = await selectModel(model.id, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+      const fault = faultFor(error)
+      if (fault.transient || fault.code === 'ACP_AUTH_REQUIRED' || fault.code === 'ACP_PERMISSION_DENIED') throw error
+      if (code === -32601) break // Older server doesn't implement session/set_config_option.
+      // A single rejected model switch cannot invalidate the advertised catalog.
+      if (error instanceof RequestError || fault.code === 'ACP_MODEL_UNAVAILABLE') continue
+      throw error
+    }
+    signal.throwIfAborted()
+    if (currentModelId(findSelectOption(configOptions, 'model')) !== model.id) continue
+    // A supported level can carry over from the previous model. Only its option
+    // list is authoritative, not the current value as a DSH adapter default.
+    const reasoning = reasoningMetadata(findSelectOption(configOptions, 'thought_level'), false)
+    if (reasoning) models[index] = { ...model, reasoning }
+  }
+  return { ...snapshot, models }
 }
 
 type Fault = { code: AntigravityErrorCode; message: string; transient?: true }
@@ -102,17 +150,36 @@ interface Discovery {
   readonly done: Promise<void>
 }
 
-/** Per-adapter memory only; configuration changes replace the scope and discard every result. */
+/**
+ * Per-adapter memory only; configuration changes replace the scope and discard every result.
+ *
+ * Two lifetimes, deliberately separate:
+ *
+ * - DISPLAY: a successful snapshot never expires. Settings and the model picker
+ *   keep showing it together with its age, so a catalogue that has not been
+ *   refreshed reads as "cached N ago", never as "no models". Only a proven
+ *   identity change (authorization/permission failure) clears it.
+ * - VALIDATION: `discover()` reuses the snapshot for `validateMs` (default 10
+ *   minutes, configurable up to 1 hour) and then probes agy once. Prompt-time
+ *   model resolution goes through here, so a retired model cannot be used
+ *   forever while the per-turn probe cost disappears.
+ */
 export class ModelCatalog {
   private healthy?: Healthy
   private fault?: Fault
   private checkedAt: number | null = null
-  private staleEligible = false
   private pending?: Discovery
+  private validateMs = DEFAULT_CATALOG_VALIDATE_MS
   private readonly now: () => number
 
   constructor(now: () => number = Date.now) {
     this.now = now
+  }
+
+  /** Set the reuse window for a discovered catalogue. Never discards a snapshot. */
+  configure(options: { validateMs?: number }): void {
+    if (options.validateMs === undefined || !Number.isFinite(options.validateMs)) return
+    this.validateMs = Math.min(MAX_CATALOG_VALIDATE_MS, Math.max(MIN_CATALOG_VALIDATE_MS, Math.floor(options.validateMs)))
   }
 
   reset(): void {
@@ -121,7 +188,6 @@ export class ModelCatalog {
     this.healthy = undefined
     this.fault = undefined
     this.checkedAt = null
-    this.staleEligible = false
   }
 
   observeAuthorizationFailure(error: unknown): void {
@@ -132,34 +198,39 @@ export class ModelCatalog {
     this.checkedAt = this.now()
   }
 
-  private history(): Healthy | undefined {
-    if (this.healthy && this.now() - this.healthy.updatedAt >= SNAPSHOT_MS) this.healthy = undefined
-    return this.healthy
+  private snapshotAge(): number | null {
+    return this.healthy ? this.now() - this.healthy.updatedAt : null
   }
 
+  /** Inside the validate window and not shadowed by a fault: a probe would add nothing. */
+  fresh(): boolean {
+    return this.healthy !== undefined && this.fault === undefined && (this.snapshotAge() ?? 0) < this.validateMs
+  }
+
+  /** Last good snapshot, regardless of age. Display and prompt paths read this. */
   available(): CatalogSnapshot | undefined {
-    const history = this.history()
-    if (this.pending || !history) return undefined
-    if (!this.fault && this.now() - history.updatedAt < FRESH_MS) return history.value
-    if (this.fault?.transient && this.staleEligible && this.checkedAt !== null
-      && this.now() - this.checkedAt < RETRY_COOLDOWN_MS) return history.value
-    return undefined
+    return this.healthy?.value
   }
 
   status(): CatalogStatus {
-    const history = this.history()
-    const available = this.available()
-    const models = available?.models.map(({ id, name }) => ({ id, name })) ?? []
+    const snapshot = this.healthy
+    const value = snapshot?.value
+    const ageMs = this.snapshotAge()
+    const stale = snapshot !== undefined && (this.fault !== undefined || (ageMs ?? 0) >= this.validateMs)
+    const models = value?.models.map(({ id, name }) => ({ id, name })) ?? []
     return {
-      status: this.pending ? 'refreshing' : available ? (this.fault ? 'stale' : 'ready')
-        : this.fault ? 'unavailable' : 'idle',
-      source: available && !this.fault ? 'acp' : history ? 'snapshot' : null,
+      status: this.pending ? 'refreshing'
+        : snapshot === undefined ? (this.fault ? 'unavailable' : 'idle')
+          : stale ? 'stale' : 'ready',
+      source: snapshot === undefined ? null : stale ? 'snapshot' : 'acp',
       checkedAt: this.checkedAt,
-      updatedAt: history?.updatedAt ?? null,
+      updatedAt: snapshot?.updatedAt ?? null,
       models,
-      defaultModel: models.find(model => model.id === available?.defaultModel) ?? null,
+      defaultModel: models.find(model => model.id === value?.defaultModel) ?? null,
       errorCode: this.fault?.code ?? null,
-      cliVersion: history?.value.cliVersion ?? null,
+      cliVersion: snapshot?.value.cliVersion ?? null,
+      ageMs,
+      stale,
     }
   }
 
@@ -178,8 +249,8 @@ export class ModelCatalog {
   }): Promise<void> {
     if (this.pending) return this.pending.done
     const checkedAt = this.checkedAt
-    if (!options.force && ((!this.fault && this.available())
-      || (this.fault && checkedAt !== null && this.now() - checkedAt < RETRY_COOLDOWN_MS))) return
+    if (!options.force && (this.fresh()
+      || (this.fault !== undefined && checkedAt !== null && this.now() - checkedAt < FAILURE_RETRY_MS))) return
 
     const controller = new AbortController()
     const { signal } = controller
@@ -201,15 +272,17 @@ export class ModelCatalog {
         if (!snapshot.models.length) throw new AntigravityError('ACP_MODEL_UNAVAILABLE', 'No ACP models.')
         this.healthy = { value: snapshot, updatedAt: this.now(), isolation }
         this.fault = undefined
-        this.staleEligible = false
       } catch (error) {
         if (this.pending?.controller !== controller) return
         this.fault = faultFor(error)
-        const history = this.history()
-        this.staleEligible = this.fault.transient === true && !!isolation && history?.isolation === isolation
-        if (!this.fault.transient || (isolation && history?.isolation && history.isolation !== isolation)) {
-          this.healthy = undefined
-        }
+        const history = this.healthy
+        // A transient failure keeps the last good snapshot for DISPLAY (the
+        // list must not blank out just because one probe timed out). Anything
+        // that proves a different account/authorization scope still drops it:
+        // showing another identity's model list is worse than showing nothing.
+        const identityChanged = isolation !== undefined && history?.isolation !== undefined
+          && history.isolation !== isolation
+        if (!this.fault.transient || identityChanged) this.healthy = undefined
       } finally {
         clearTimeout(timeout)
         signal.removeEventListener('abort', interrupted)

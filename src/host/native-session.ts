@@ -1,5 +1,5 @@
 import type { StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import {
   DEFAULT_CONTEXT_WINDOW,
   PLUGIN_RECORD_TYPES,
@@ -49,6 +49,7 @@ export interface UserQuestionsServiceLike {
 
 export interface SessionBridgeLike {
   readonly mcpServer: AcpMcpServerSpec
+  serverFor?(initialize: Readonly<Record<string, unknown>> | undefined): AcpMcpServerSpec
   beginPrompt?(signal?: AbortSignal): () => void
   close(): Promise<void>
 }
@@ -85,7 +86,7 @@ interface ConfirmedSelection {
 
 interface PromptTurnState {
   readonly mapper: EventMapper
-  readonly queue: StreamChunk[]
+  readonly queue: Array<StreamChunk | (() => void)>
   wake: (() => void) | undefined
   inFlightCount: number
   latestPromptSeq: number
@@ -95,6 +96,24 @@ interface PromptTurnState {
   commandName: string | undefined
   readonly signal: AbortSignal | undefined
   readonly selection: ConfirmedSelection | undefined
+}
+
+function* drainPromptQueue(turn: PromptTurnState): Generator<StreamChunk> {
+  while (turn.queue.length) {
+    const item = turn.queue.shift()!
+    if (typeof item === 'function') item()
+    else yield item
+  }
+}
+
+/** ACP subprocess counters reset on reopen; use the owning DSH step when available. */
+function currentStep(session: Session | SessionLogTarget | undefined): { turn: number; step: number } | undefined {
+  if (!(session instanceof Session)) return undefined
+  for (let seq = session.seq as number; seq > 0;) {
+    const event = session.eventAt(SessionSeq(--seq))
+    if (event?.type === 'step/start') return event.data
+    if (event?.type === 'step/end' || event?.type === 'turn/start' || event?.type === 'turn/end') return undefined
+  }
 }
 
 function detectSlashCommand(input: string | readonly AcpPromptBlock[]): { name: string; args: string } | undefined {
@@ -200,18 +219,23 @@ export class NativeAcpSession {
     this.resolvePermission = params.options.resolvePermission
   }
 
-  get isPromptActive(): boolean {
+  get steerTurnToken(): object | undefined {
     const turn = this.activeTurn
-    if (!turn || turn.inFlightCount === 0) return false
+    if (!turn || turn.inFlightCount === 0 || turn.failure || turn.signal?.aborted || !this.process || this.disconnected) {
+      return undefined
+    }
     if (turn.selection) {
       try {
         this.assertSelection(turn.selection.model, turn.selection.effort)
       } catch {
-        // Keep a new request in the host inbox rather than consuming it as a steer.
-        return false
+        return undefined
       }
     }
-    return true
+    return turn
+  }
+
+  get isPromptActive(): boolean {
+    return this.steerTurnToken !== undefined
   }
 
   static async start(options: NativeSessionStartOptions): Promise<NativeAcpSession> {
@@ -254,7 +278,7 @@ export class NativeAcpSession {
         },
       })
 
-      const mcpServers = bridges.map(b => b.mcpServer)
+      const mcpServers = bridges.map(b => b.serverFor?.(proc?.initializeResult) ?? b.mcpServer)
       const response = options.sessionId
         ? await proc.resumeSession(options.sessionId, options.cwd, mcpServers, options.sessionOptions, options.signal)
         : await proc.newSession(options.cwd, mcpServers, options.sessionOptions, options.signal)
@@ -364,9 +388,12 @@ export class NativeAcpSession {
     }
 
     if (this.activeTurn) {
-      const chunks = this.activeTurn.mapper.update(update)
-      if (chunks.length > 0) {
-        this.activeTurn.queue.push(...chunks)
+      const commits: Array<() => void> = []
+      const chunks = this.activeTurn.mapper.update(update, commit => commits.push(commit))
+      if (chunks.length || commits.length) {
+        // The RPC reader may receive thought → tool → text in one tick. Let the
+        // stream consumer see preceding text before appending durable tool rows.
+        this.activeTurn.queue.push(...chunks, ...commits)
         this.wakeActiveTurn()
       }
     }
@@ -550,22 +577,9 @@ export class NativeAcpSession {
    * active session. Prompt A settles early with `{ stopReason: 'end_turn' }`
    * without usage; Prompt B takes over within the SAME `prompt()` stream!
    */
-  steer(input: string | readonly AcpPromptBlock[]): boolean {
+  steer(input: string | readonly AcpPromptBlock[], expectedTurn?: object): boolean {
     const turn = this.activeTurn
-    if (!turn || !this.process || this.disconnected || turn.signal?.aborted) {
-      return false
-    }
-    if (turn.selection) {
-      try {
-        this.assertSelection(turn.selection.model, turn.selection.effort)
-      } catch (error) {
-        // If selection drift happened after the host admitted the steer but before dispatch,
-        // report failure on the active turn; never send the steer under the new route.
-        turn.failure ??= error
-        this.wakeActiveTurn()
-        return false
-      }
-    }
+    if (!turn || this.steerTurnToken !== turn || (expectedTurn !== undefined && expectedTurn !== turn)) return false
     // Seal any in-progress text/reasoning block so Prompt B starts cleanly without swallowing text
     const sealed = turn.mapper.sealActiveBlock()
     if (sealed.length > 0) {
@@ -635,7 +649,8 @@ export class NativeAcpSession {
     if (selection) this.assertSelection(selection.model, selection.effort)
 
     this.turnCounter += 1
-    const turnNumber = this.turnCounter
+    const position = currentStep(this.agent?.session) ?? { turn: this.turnCounter, step: 1 }
+    const { turn: turnNumber, step: stepNumber } = position
     const slashCmd = detectSlashCommand(input)
     const endBridgePrompts = this.bridges
       .map(b => b.beginPrompt?.(signal))
@@ -644,7 +659,7 @@ export class NativeAcpSession {
     const mapper = new EventMapper({
       session: this.agent?.session,
       turn: turnNumber,
-      step: 1,
+      step: stepNumber,
       showToolUpdates: this.config.showToolUpdates !== false,
     })
 
@@ -677,7 +692,7 @@ export class NativeAcpSession {
     if (slashCmd) {
       emitPluginRecord(this.agent?.session, PLUGIN_RECORD_TYPES.command, {
         turn: turnNumber,
-        step: 1,
+        step: stepNumber,
         command: `/${slashCmd.name}`,
         ...(slashCmd.args ? { args: slashCmd.args } : {}),
         status: 'running',
@@ -692,9 +707,7 @@ export class NativeAcpSession {
     let completedNormally = false
     try {
       while (turn.inFlightCount > 0 || turn.queue.length > 0) {
-        while (turn.queue.length > 0) {
-          yield turn.queue.shift()!
-        }
+        yield* drainPromptQueue(turn)
         if (this.disconnected) {
           throw this.disconnected
         }
@@ -710,8 +723,10 @@ export class NativeAcpSession {
             ])
             turn.wake = undefined
           }
-          // Drain any final flushed blocks before emitting aborted finish
+          // Read real settlement notifications received during the grace window first.
+          yield* drainPromptQueue(turn)
           for (const chunk of mapper.end()) yield chunk
+          mapper.cancelOpenCalls()
           completedNormally = turn.inFlightCount === 0
           yield {
             type: 'finish',
@@ -740,6 +755,7 @@ export class NativeAcpSession {
       }
 
       const stopReason = turn.lastStopReason || 'end_turn'
+      if (stopReason === 'cancelled') mapper.cancelOpenCalls()
       let reason = finishReasonFromStop(stopReason)
 
       // Handle silent native commands (like `/compact`) cleanly — NEVER throw ACP_EMPTY_RESPONSE!
@@ -747,7 +763,7 @@ export class NativeAcpSession {
         const receipt = `✓ /${slashCmd.name} completed (context: ${this.usageSnapshot.used.toLocaleString()} / ${this.usageSnapshot.size.toLocaleString()} tokens).`
         emitPluginRecord(this.agent?.session, PLUGIN_RECORD_TYPES.command, {
           turn: turnNumber,
-          step: 1,
+          step: stepNumber,
           command: `/${slashCmd.name}`,
           ...(slashCmd.args ? { args: slashCmd.args } : {}),
           status: 'completed',
@@ -772,7 +788,7 @@ export class NativeAcpSession {
           const receipt = `✓ /${slashCmd.name} completed.`
           emitPluginRecord(this.agent?.session, PLUGIN_RECORD_TYPES.command, {
             turn: turnNumber,
-            step: 1,
+            step: stepNumber,
             command: `/${slashCmd.name}`,
             ...(slashCmd.args ? { args: slashCmd.args } : {}),
             status: 'completed',
@@ -795,7 +811,7 @@ export class NativeAcpSession {
       } else if (slashCmd) {
         emitPluginRecord(this.agent?.session, PLUGIN_RECORD_TYPES.command, {
           turn: turnNumber,
-          step: 1,
+          step: stepNumber,
           command: `/${slashCmd.name}`,
           ...(slashCmd.args ? { args: slashCmd.args } : {}),
           status: reason.kind === 'error' ? 'failed' : 'completed',
@@ -809,13 +825,17 @@ export class NativeAcpSession {
     } finally {
       signal?.removeEventListener('abort', onAbort)
       this.activeTurn = undefined
-      for (const endFn of endBridgePrompts) endFn()
-
-      // Soft cancel policy: only close/kill the subprocess if it actually hung or disconnected!
-      if (!completedNormally && this.process && !this.disconnected) {
-        await this.process.cancel(this.sessionId).catch(() => {})
-        if (turn.inFlightCount > 0) {
-          await this.close()
+      try {
+        // DSH stops consuming the provider iterator immediately on abort. Keep
+        // already observed tool receipts even if it no longer consumes text.
+        for (const item of turn.queue.splice(0)) if (typeof item === 'function') item()
+        if (signal?.aborted) mapper.cancelOpenCalls()
+      } finally {
+        for (const endFn of endBridgePrompts) endFn()
+        // Soft cancel policy: only kill the subprocess if it did not settle.
+        if (!completedNormally && this.process && !this.disconnected) {
+          await this.process.cancel(this.sessionId).catch(() => {})
+          if (turn.inFlightCount > 0) await this.close()
         }
       }
     }

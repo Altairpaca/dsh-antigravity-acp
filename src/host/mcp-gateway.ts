@@ -49,6 +49,33 @@ export const FINANCE_READ_ONLY_TOOLS = new Set<string>([
   'finance_performance',
 ])
 
+/** Optional read-only DSH runtime inspection tools (`@deepseek-ai/dsh-tool-cordis`, e.g. in `cordis` creative mode). */
+export const CORDIS_READ_ONLY_TOOLS = new Set<string>([
+  'cordis_inspect_list',
+  'cordis_inspect_query',
+])
+
+/** Optional read-only DSH plugin market tool (`@deepseek-ai/dsh-plugin-market/tools`). */
+export const PLUGIN_MARKET_TOOLS = new Set<string>([
+  'plugin_market',
+])
+
+/** DSH current-profile plugin manager tool (`@deepseek-ai/dsh-plugin-manager/tools`). */
+export const PLUGIN_MANAGER_TOOLS = new Set<string>([
+  'plugin_manager',
+])
+
+const PLUGIN_MANAGER_READ_ONLY_ACTIONS = new Set<string>([
+  'list_plugins',
+  'list_bundles',
+  'list_version_exemptions',
+])
+
+/** Optional read-only DSH skill loader tool (`@deepseek-ai/dsh-tool-skill`). */
+export const SKILL_TOOLS = new Set<string>([
+  'skill',
+])
+
 /** Mutating domain tools excluded from read-only default. */
 export const DOMAIN_WRITE_TOOLS = new Set<string>([
   'finance_panel_update',
@@ -96,6 +123,7 @@ const EXCLUDED_TOOL_PREFIXES = [
   'plan_',
   'subagent_',
   'agent_team_',
+  'team_task_',
   'dsh_context',
   'context_',
   'antigravity_',
@@ -116,8 +144,8 @@ export interface DshToolDefinitionLike {
 }
 
 export interface DshToolsServiceLike {
-  definitions?(): readonly DshToolDefinitionLike[]
-  get?(name: string): DshToolDefinitionLike | undefined
+  definitions?(scope?: unknown): readonly DshToolDefinitionLike[]
+  get?(name: string, scope?: unknown): DshToolDefinitionLike | undefined
 }
 
 export interface ToolClassification {
@@ -180,6 +208,46 @@ export function classifyGatewayTool(
     }
   }
 
+  if (CORDIS_READ_ONLY_TOOLS.has(lower) && (allowedSet.has('dsh-tool-cordis') || allowedSet.has('tool-cordis'))) {
+    return {
+      eligible: true,
+      source: 'dsh-tool-cordis',
+      access: 'read',
+      enabledByDefault: true,
+      requiresApproval: false,
+    }
+  }
+
+  if (PLUGIN_MARKET_TOOLS.has(lower) && (allowedSet.has('dsh-plugin-market') || allowedSet.has('tool-plugin-market'))) {
+    return {
+      eligible: true,
+      source: 'dsh-plugin-market',
+      access: 'read',
+      enabledByDefault: true,
+      requiresApproval: false,
+    }
+  }
+
+  if (PLUGIN_MANAGER_TOOLS.has(lower) && (allowedSet.has('dsh-plugin-manager') || allowedSet.has('tool-plugin-manager'))) {
+    return {
+      eligible: true,
+      source: 'dsh-plugin-manager',
+      access: 'write',
+      enabledByDefault: false,
+      requiresApproval: true,
+    }
+  }
+
+  if (SKILL_TOOLS.has(lower) && (allowedSet.has('dsh-tool-skill') || allowedSet.has('tool-skill'))) {
+    return {
+      eligible: true,
+      source: 'dsh-tool-skill',
+      access: 'read',
+      enabledByDefault: true,
+      requiresApproval: false,
+    }
+  }
+
   // Optional custom read-only domain plugin tools if explicitly allowlisted by plugin prefix
   for (const pluginName of allowedSet) {
     if (pluginName === 'dsh-memory' || pluginName === 'dsh-context') continue
@@ -204,6 +272,10 @@ export function classifyGatewayTool(
  * but `action: 'edit'` or `'request'` is classified as a write/mutation.
  */
 export function isWriteInvocation(toolName: string, args: Record<string, unknown>, baseAccess: 'read' | 'write'): boolean {
+  if (toolName === 'plugin_manager') {
+    const action = typeof args.action === 'string' ? args.action.toLowerCase() : ''
+    return !PLUGIN_MANAGER_READ_ONLY_ACTIONS.has(action)
+  }
   if (baseAccess === 'write') return true
   if (toolName === 'memory_scopes') {
     const action = typeof args.action === 'string' ? args.action.toLowerCase() : 'list'
@@ -236,8 +308,9 @@ export class McpGatewayRegistry {
     allowedPlugins: readonly string[]
     allowWriteTools: boolean
     sessionId?: string
+    agent?: unknown
   }): { tools: McpGatewayToolInfo[]; selection: McpGatewaySelection } {
-    const definitions = params.toolsService?.definitions?.() ?? []
+    const definitions = params.toolsService?.definitions?.(params.agent) ?? []
     const override = params.sessionId ? this.sessionSelections.get(params.sessionId) : undefined
     const allowedPlugins = new Set(params.allowedPlugins)
     const effectivePlugins = override?.enabledPlugins.filter(plugin => allowedPlugins.has(plugin)) ?? params.allowedPlugins
@@ -355,6 +428,7 @@ export async function openMcpGateway(options: OpenMcpGatewayOptions): Promise<Se
     allowedPlugins: options.allowedPlugins,
     allowWriteTools: options.allowWriteTools,
     sessionId: options.agent.id,
+    agent: options.agent,
   })
 
   const activeInfos = tools.filter(t => t.selected)
@@ -362,8 +436,8 @@ export async function openMcpGateway(options: OpenMcpGatewayOptions): Promise<Se
 
   const toolDefMap = new Map<string, { def: DshToolDefinitionLike; info: McpGatewayToolInfo }>()
   for (const info of activeInfos) {
-    const def = toolsService.get?.(info.name)
-      ?? toolsService.definitions?.().find(d => d.name === info.name)
+    const def = toolsService.get?.(info.name, options.agent)
+      ?? toolsService.definitions?.(options.agent)?.find(d => d.name === info.name)
     if (def) {
       toolDefMap.set(info.name, { def, info })
     }

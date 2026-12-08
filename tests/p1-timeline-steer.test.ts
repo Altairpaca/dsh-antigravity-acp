@@ -13,6 +13,9 @@ describe('P1: Native timeline cards, real Session v4 plugin records, lossless mi
   it('writes ignorable plugin:antigravity/* records and todo/write on real DSH Session v4 while keeping reasoning pure', async () => {
     const runtime = createMockSubprocessRuntime()
     const realSession = Session.create('sess-p1-v4' as never)
+    // A reopened ACP process can begin at DSH's later turn/step, not its own 1:1.
+    realSession.append('turn/start', { turn: 12 })
+    realSession.append('step/start', { turn: 12, step: 3 })
     const config = snapshotConfig({ ...DEFAULT_CONFIG, binaryPath: 'mock-agy' })
 
     const titles: string[] = []
@@ -37,6 +40,14 @@ describe('P1: Native timeline cards, real Session v4 plugin records, lossless mi
 
       const chunks = []
       for await (const chunk of acpSession.prompt('[RICH] run timeline check')) {
+        if (chunk.type === 'block-end' && chunk.index === 1) {
+          assert.ok(!realSession.snapshotEvents().some(e => e.type === PLUGIN_RECORD_TYPES.toolCall),
+            'RPC burst waits to publish the tool until preceding text has been delivered')
+        }
+        if (chunk.type === 'text-delta' && chunk.index === 2) {
+          assert.ok(realSession.snapshotEvents().some(e => e.type === PLUGIN_RECORD_TYPES.toolCall),
+            'tool already occupies the timeline before following text')
+        }
         chunks.push(chunk)
       }
 
@@ -63,6 +74,9 @@ describe('P1: Native timeline cards, real Session v4 plugin records, lossless mi
       assert.ok(toolRecords.length >= 2, 'Expected tool_call start + completed plugin records')
       const finalTool = toolRecords.at(-1)!.data as Record<string, unknown>
       assert.equal(finalTool.status, 'completed')
+      assert.equal(finalTool.turn, 12)
+      assert.equal(finalTool.step, 3)
+      assert.equal(finalTool.beforeBlock, 2)
       assert.equal((finalTool.diff as Record<string, unknown>)?.newText, 'const x = 2')
 
       assert.equal(planRecords.length, 1)
@@ -187,6 +201,8 @@ describe('P1: Native timeline cards, real Session v4 plugin records, lossless mi
       const finish = cancelChunks.at(-1)
       assert.equal(finish?.type, 'finish')
       assert.equal((finish as any).reason?.kind, 'aborted')
+      const toolRecords = agent.session.events.filter(e => e.type === PLUGIN_RECORD_TYPES.toolCall)
+      assert.equal((toolRecords.at(-1)?.data as { status: string }).status, 'cancelled')
 
       // Process MUST still be alive (NOT closed!)
       assert.ok(acpSession.process, 'Expected AcpProcess to stay alive after soft cancel')
@@ -205,6 +221,29 @@ describe('P1: Native timeline cards, real Session v4 plugin records, lossless mi
       assert.ok(followUpText.includes('Continue right away'))
     } finally {
       await acpSession.close()
+    }
+  })
+
+  it('retains already observed tool receipts when the DSH stream consumer stops at an abort', async () => {
+    const agent = new FakeAgent('sess-aborted-consumer')
+    const acp = await NativeAcpSession.start({
+      runtime: createMockSubprocessRuntime(), config: snapshotConfig({ ...DEFAULT_CONFIG, binaryPath: 'mock-agy' }),
+      agent, cwd: process.cwd(),
+    })
+    const controller = new AbortController()
+    try {
+      for await (const chunk of acp.prompt('[RICH] abort after commentary', controller.signal)) {
+        if (chunk.type === 'block-end' && chunk.index === 1) {
+          controller.abort()
+          break // the real DSH consumer closes the stream instead of pulling finish
+        }
+      }
+      const receipts = agent.session.events.filter(e => e.type === PLUGIN_RECORD_TYPES.toolCall)
+      assert.ok(receipts.length > 0)
+      assert.equal((receipts[0]!.data as { toolCallId: string }).toolCallId, 'tc_edit_1')
+      assert.ok(['completed', 'cancelled'].includes((receipts.at(-1)!.data as { status: string }).status))
+    } finally {
+      await acp.close()
     }
   })
 

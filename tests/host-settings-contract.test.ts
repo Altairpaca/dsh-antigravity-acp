@@ -100,7 +100,18 @@ test('settings routes require an admitted owner, verify real AGY drafts, and pre
   assert.equal((await call('/mcp-selection', { body: { ...settings, allowWriteTools: true } })).status, 403)
   assert.equal((await call('/mcp-selection', { body: { ...settings, enabledTools: ['memory_save'] } })).status, 400)
   assert.deepEqual(await (await call('/mcp-selection', { body: { ...settings, enabledPlugins: ['different-plugin'] } })).json(), {
-    ok: true, selection: { enabledTools: ['memory_search'], allowWriteTools: false, enabledPlugins: ['dsh-memory'] },
+    ok: true,
+    selection: {
+      enabledTools: ['memory_search'],
+      allowWriteTools: false,
+      enabledPlugins: [
+        'dsh-memory',
+        'dsh-tool-cordis',
+        'dsh-plugin-market',
+        'dsh-plugin-manager',
+        'dsh-tool-skill',
+      ],
+    },
   })
   const view = await (await call('/mcp-tools?sessionId=draft')).json()
   assert.equal(view.sessionId, 'draft')

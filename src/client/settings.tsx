@@ -8,13 +8,20 @@ import {
   type ConfigFieldMeta,
   type ConfigGroup,
 } from '../shared/config-meta.ts'
-import type { PermissionApproval, PermissionStatus, SessionPermissionOverride } from '../shared/types.ts'
+import type {
+  PermissionApproval,
+  PermissionStatus,
+  SessionPermissionOverride,
+  UsageQuotaBucket,
+  UsageQuotaStatus,
+} from '../shared/types.ts'
 import { LoadState, ModeOptions, PreSessionPanel, SaveFeedback } from './pre-session-panel.tsx'
 import {
   decodeCatalog,
   decodeModels,
   decodePermission,
   decodeSessionInfo,
+  decodeUsageQuota,
   HttpError,
   isMode,
   post,
@@ -55,9 +62,10 @@ export interface Sessions {
 }
 export interface SettingsSectionProps {
   t: Translate
-  useSessions: <T>(selector: (state: SessionListState) => T) => T
+  useSessions?: <T>(selector: (state: SessionListState) => T) => T
   configForms?: ConfigForms
   sessions?: Sessions
+  embedded?: boolean
 }
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'failed'
 const emptySubscribe = () => () => {}
@@ -81,6 +89,14 @@ const groupHeadings: Record<ConfigGroup, TextKey> = {
   advanced: 'advancedSection',
 }
 const statuses = { idle: 'catalogIdle', refreshing: 'catalogBusy', ready: 'catalogReady', stale: 'catalogStale', unavailable: 'catalogUnavailable' } as const
+const quotaStatuses = {
+  idle: 'quotaIdle',
+  refreshing: 'quotaRefreshing',
+  ready: 'quotaReady',
+  stale: 'quotaStale',
+  unavailable: 'quotaUnavailable',
+} as const
+const EMPTY_SESSIONS_STATE: SessionListState = { byId: {} }
 const NON_NEGATIVE_NUMBERS = new Set(['sessionIdleTtlMs', 'maxCachedSessions'])
 const FIELD_CHOICES: Partial<Record<string, readonly { value: string; label: TextKey }[]>> = {
   permissionOverrideApproval: [
@@ -88,9 +104,10 @@ const FIELD_CHOICES: Partial<Record<string, readonly { value: string; label: Tex
     { value: 'allow', label: 'approvalAllow' },
     { value: 'deny', label: 'approvalDeny' },
   ],
-  subagentDefaultMode: [
-    { value: 'one-shot', label: 'oneShot' },
-    { value: 'continuable', label: 'continuable' },
+  teamMcpMode: [
+    { value: 'off', label: 'off' },
+    { value: 'read-only', label: 'teamMcpReadOnly' },
+    { value: 'collaborate', label: 'teamMcpCollaborate' },
   ],
 }
 
@@ -144,6 +161,110 @@ function fieldIsValid(key: string, value: JsonValue): boolean {
     case 'checkbox':
       return typeof value === 'boolean'
   }
+}
+
+function formatQuotaTime(timestamp: number | null): string {
+  if (timestamp === null) return ''
+  return new Date(timestamp).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+}
+
+function formatQuotaReset(resetTime: string | null | undefined): string {
+  if (!resetTime) return ''
+  const parsed = new Date(resetTime)
+  if (!Number.isFinite(parsed.getTime())) return resetTime
+  return parsed.toLocaleString(undefined, {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function quotaWindowLabel(bucket: UsageQuotaBucket, t: Translate): string {
+  if (bucket.window === '5h') return t('quotaWindow5h')
+  if (bucket.window === 'weekly') return t('quotaWindowWeekly')
+  return bucket.name
+}
+
+function QuotaCard({ quota, refreshing, failed, denied, onRefresh, t }: {
+  quota?: UsageQuotaStatus
+  refreshing: boolean
+  failed?: boolean
+  denied: boolean
+  onRefresh: () => void
+  t: Translate
+}) {
+  const effectiveStatus = refreshing ? 'refreshing' : quota?.status ?? 'idle'
+  const updatedTime = formatQuotaTime(quota?.updatedAt ?? null)
+  const hasError = failed || quota?.status === 'unavailable' || quota?.status === 'stale'
+  const errorText = quota?.errorCode === 'ACP_AUTH_REQUIRED' ? t('quotaAuthRequired') : t('quotaLoadFailed')
+
+  return <section className="agy-settings-box agy-settings-stack" data-agy-quota="true" aria-label={t('quotaTitle')}>
+    <div className="agy-settings-row agy-settings-heading">
+      <h3>{t('quotaTitle')}</h3>
+      <button type="button" disabled={denied || refreshing} onClick={onRefresh}>
+        {t(refreshing ? 'quotaRefreshing' : (failed || quota?.status === 'unavailable') ? 'retry' : 'quotaRefresh')}
+      </button>
+    </div>
+    <div className="agy-quota-meta">
+      <p role="status" className="agy-settings-badge" data-state={effectiveStatus === 'refreshing' ? 'refreshing' : effectiveStatus}>
+        {t(quotaStatuses[effectiveStatus])}
+      </p>
+      {updatedTime && <small className="agy-muted">{t('quotaUpdated', { time: updatedTime })}</small>}
+    </div>
+    {!quota && !failed && <p role="status" className="agy-muted">{t(refreshing ? 'quotaRefreshing' : 'loading')}</p>}
+    {hasError && <p role="alert">{errorText}{quota?.errorCode ? <> <code>{quota.errorCode}</code></> : null}</p>}
+    {quota && quota.groups.length === 0 && !hasError && quota.status !== 'idle' && quota.status !== 'refreshing' && (
+      <p className="agy-muted">{t('quotaEmpty')}</p>
+    )}
+    {quota && quota.groups.length > 0 && <div className="agy-quota-groups">
+      {quota.groups.map(group => <div className="agy-quota-group" key={group.name}>
+        <div className="agy-quota-group-head">
+          <span className="agy-quota-group-title">{group.name}</span>
+          {group.description && <small className="agy-muted">{group.description}</small>}
+        </div>
+        <div className="agy-quota-windows">
+          {group.buckets.map(bucket => {
+            const disabled = bucket.disabled === true
+            const fraction = bucket.remainingFraction === null ? null : Math.max(0, Math.min(1, bucket.remainingFraction))
+            const pct = fraction === null ? null : Math.round(fraction * 100)
+            const exhausted = !disabled && pct !== null && pct <= 0
+            const tone = disabled ? 'disabled' : exhausted ? 'danger' : pct !== null && pct <= 20 ? 'warn' : 'normal'
+            const ratio = disabled ? 0 : fraction ?? 0
+            const reset = formatQuotaReset(bucket.resetTime)
+            return <div className="agy-quota-window" key={bucket.id} title={bucket.description || undefined}>
+              <div className="agy-quota-window-head">
+                <span className="agy-quota-window-label">{quotaWindowLabel(bucket, t)}</span>
+                <span
+                  className="agy-quota-window-value"
+                  data-disabled={disabled ? 'true' : undefined}
+                  data-exhausted={exhausted ? 'true' : undefined}
+                >
+                  {disabled ? t('quotaDisabled') : exhausted ? t('quotaExhausted') : pct !== null ? t('quotaRemaining', { pct }) : t('unknown')}
+                </span>
+              </div>
+              <div
+                className="agy-usage-bar"
+                role="progressbar"
+                aria-label={`${group.name} ${quotaWindowLabel(bucket, t)}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={pct ?? 0}
+              >
+                <div
+                  className="agy-usage-fill"
+                  data-tone={tone}
+                  style={{ transform: `translateX(${(ratio - 1) * 100}%)` }}
+                />
+              </div>
+              {reset && <span className="agy-quota-reset">{t('quotaReset', { time: reset })}</span>}
+            </div>
+          })}
+        </div>
+      </div>)}
+    </div>}
+    {quota?.description && <small className="agy-muted">{quota.description}</small>}
+  </section>
 }
 
 function Catalog({ catalog, refreshing, failed, retry, denied, t }: {
@@ -209,34 +330,6 @@ function StringListEditor({ id, value, disabled, t, onChange }: {
       <button type="button" disabled={disabled || !entry.trim()} onClick={add}>{t('addEntry')}</button>
     </div>
   </div>
-}
-
-function ModelCheckboxList({ options, saved, disabled, t, onChange }: {
-  options: readonly { id: string; name: string }[]
-  saved: readonly string[]
-  disabled: boolean
-  t: Translate
-  onChange: (next: string[]) => void
-}) {
-  const known = new Set(options.map(option => option.id))
-  const stale = saved.filter(id => !known.has(id))
-  const all = [...options, ...stale.map(id => ({ id, name: id }))]
-  if (!all.length) return <p className="agy-muted">{t('noModelsAvailable')}</p>
-  const toggle = (id: string) => onChange(saved.includes(id) ? saved.filter(item => item !== id) : [...saved, id])
-  return <ul className="agy-settings-choice-list" data-agy-model-list="subagentModels">
-    {all.map(option => {
-      const missing = !known.has(option.id)
-      return <li key={option.id} className={missing ? 'agy-settings-choice agy-settings-stale' : 'agy-settings-choice'}
-        data-model-id={option.id}>
-        <label className="agy-settings-check">
-          <input type="checkbox" checked={saved.includes(option.id)} disabled={disabled}
-            onChange={() => toggle(option.id)} />
-          <span><strong>{option.name}</strong> <code>{option.id}</code>
-            {missing && <small>{t('notInCatalog')}</small>}</span>
-        </label>
-      </li>
-    })}
-  </ul>
 }
 
 function RouteCheckboxList({ providers, saved, disabled, t, onChange }: {
@@ -506,7 +599,7 @@ function describeOverride(override: SessionPermissionOverride, t: Translate): st
 
 interface ProfileDraft { revision: number; fields: Record<string, JsonValue> }
 
-export function SettingsSection({ t, configForms, useSessions, sessions }: SettingsSectionProps) {
+export function SettingsSection({ t, configForms, useSessions, sessions, embedded }: SettingsSectionProps) {
   const id = useId()
   const [tab, setTab] = useState<Tab>('connection')
   const [visitedSession, setVisitedSession] = useState(false)
@@ -591,7 +684,42 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
     } catch { setSaveStatus('failed') }
   }
 
-  const selected = useSessions(selectMain)
+  const loadedQuota = useResource('usage-status', decodeUsageQuota)
+  const [refreshedQuota, setRefreshedQuota] = useState<UsageQuotaStatus>()
+  const [quotaRefreshing, setQuotaRefreshing] = useState(false)
+  const [quotaFailed, setQuotaFailed] = useState(false)
+  const [quotaDenied, setQuotaDenied] = useState(false)
+  const quota = refreshedQuota ?? loadedQuota.data
+  const quotaAuthDenied = quotaDenied || loadedQuota.status === 401 || loadedQuota.status === 403
+  const autoQuotaAttempted = useRef(false)
+
+  const refreshQuota = async (auto = false) => {
+    if (quotaRefreshing || quotaAuthDenied) return
+    if (!auto && !loadedQuota.data && loadedQuota.failed) {
+      loadedQuota.retry()
+    }
+    setQuotaRefreshing(true)
+    setQuotaFailed(false)
+    try {
+      setRefreshedQuota(decodeUsageQuota(await post('usage-refresh', { auto })))
+    } catch (error) {
+      setQuotaDenied(error instanceof HttpError && (error.status === 401 || error.status === 403))
+      setQuotaFailed(true)
+    } finally {
+      setQuotaRefreshing(false)
+    }
+  }
+
+  useEffect(() => {
+    if (autoQuotaAttempted.current || quotaAuthDenied || quotaRefreshing) return
+    if (loadedQuota.data?.status === 'idle' || loadedQuota.data?.status === 'stale') {
+      autoQuotaAttempted.current = true
+      void refreshQuota(true)
+    }
+  }, [loadedQuota.data?.status, quotaAuthDenied, quotaRefreshing])
+
+  const selectSession = useSessions ?? (<T,>(selector: (state: SessionListState) => T): T => selector(EMPTY_SESSIONS_STATE))
+  const selected = selectSession(selectMain)
   // Ask the Host for the authoritative selection: a draft's composer choice may
   // not be projected into the client yet, and settings must never guess.
   const sessionInfo = useResource(selected ? `session?sessionId=${encodeURIComponent(selected.id)}` : undefined, decodeSessionInfo)
@@ -666,7 +794,7 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
       case 'role-map': {
         const list = stringArray(current)
         const roleMap = stringMap(current)
-        const listStatus = key === 'subagentModels' || key === 'bridgeAllowedRoutes'
+        const listStatus = key === 'bridgeAllowedRoutes'
           ? models.data ? null : models.failed ? <LoadState failed retry={models.retry} t={t} />
             : <p role="status" className="agy-muted">{t('loading')}</p>
           : null
@@ -676,9 +804,6 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
             disabled={!writable} t={t} onChange={next => change(key, next)} /></>
         } else if (meta.kind === 'role-map') {
           editor = <RoleMapEditor id={fieldId} value={roleMap} disabled={!writable} t={t} onChange={next => change(key, next)} />
-        } else if (key === 'subagentModels') {
-          editor = <>{listStatus}<ModelCheckboxList options={modelCatalog?.agy ?? []} saved={list}
-            disabled={!writable} t={t} onChange={next => change(key, next)} /></>
         } else {
           editor = <StringListEditor id={fieldId} value={list} disabled={!writable} t={t}
             onChange={next => change(key, next)} />
@@ -695,7 +820,7 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
   }
 
   const renderGroup = (group: ConfigGroup) => {
-    const all = configFieldsOf(group)
+    const all = configFieldsOf(group).filter(field => !field.legacy)
     const basic = all.filter(field => !field.advanced)
     const advanced = all.filter(field => field.advanced)
     return <section className="agy-settings-box agy-settings-stack" data-agy-group={group}>
@@ -730,8 +855,19 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
   }
 
   const panelContent: Record<Tab, ReactNode> = {
-    connection: <><Catalog catalog={catalog} refreshing={refreshing} failed={refreshFailed || (!catalog && loadedCatalog.failed)}
-      retry={() => void refresh()} denied={denied} t={t} />{withProfile(renderGroup('connection'))}</>,
+    connection: <>
+      <QuotaCard
+        quota={quota}
+        refreshing={quotaRefreshing}
+        failed={quotaFailed || (!quota && loadedQuota.failed)}
+        denied={quotaAuthDenied}
+        onRefresh={() => void refreshQuota(false)}
+        t={t}
+      />
+      <Catalog catalog={catalog} refreshing={refreshing} failed={refreshFailed || (!catalog && loadedCatalog.failed)}
+        retry={() => void refresh()} denied={denied} t={t} />
+      {withProfile(renderGroup('connection'))}
+    </>,
     defaults: <><PermissionPanel {...permissionProps} withOverride={false} />
       {withProfile(renderGroup('defaults'))}</>,
     currentSession: <>{visitedSession && (selected && isAgy
@@ -750,7 +886,7 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
       <section className="agy-settings-box agy-settings-stack">
         <h3>{t('dshToAgy')}</h3>
         <p>{t('subagentTool')}</p>
-        <p className="agy-muted">{t('teamUnavailable')}</p>
+        <p className="agy-muted">{t('teamSubagentHint')}</p>
       </section>
       <section className="agy-settings-box agy-settings-stack">
         <h3>{t('agyToDsh')}</h3>
@@ -761,8 +897,8 @@ export function SettingsSection({ t, configForms, useSessions, sessions }: Setti
     advanced: <>{withProfile(renderGroup('advanced'))}{diagnostics}</>,
   }
 
-  return <section className="agy-settings" data-agy-settings="true" aria-labelledby={`${id}-title`}>
-    <h2 id={`${id}-title`}>{t('title')}</h2>
+  return <section className="agy-settings" data-agy-settings="true" data-embedded={embedded ? 'true' : undefined} aria-labelledby={embedded ? undefined : `${id}-title`} aria-label={embedded ? t('title') : undefined}>
+    {!embedded && <h2 id={`${id}-title`}>{t('title')}</h2>}
     <p className="agy-muted">{t('profileHint')}</p>
     <EffectLegend t={t} />
     <div className="agy-settings-tabs" role="tablist" aria-label={t('tabs')}>

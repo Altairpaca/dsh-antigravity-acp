@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { AntigravityAdapter, type AdapterAgentLike } from '../src/host/adapter.ts'
+import { MemoryBindingStore } from '../src/host/binding-store.ts'
+import { DEFAULT_CONFIG, resolveConfig } from '../src/host/config.ts'
+import { classifyGatewayTool } from '../src/host/mcp-gateway.ts'
+import { openTeamMcp, TEAM_MCP_SERVER, type TeamWriteAccess } from '../src/host/team-mcp.ts'
+import type { TeamMcpMode } from '../src/shared/constants.ts'
+import { createFakeContext, createMockSubprocessRuntime, FakeAgent } from './helpers/fake-dsh.ts'
+
+const fixtureRow = (subject: string, fields = {}) => ({
+  id: 'task-1', subject, description: `Details for ${subject}`, revision: 1, status: 'pending',
+  blockedBy: [], writeScopes: [], ready: true, writeScopeWarnings: [], ...fields,
+})
+
+function fixture() {
+  const runtime = createMockSubprocessRuntime()
+  const ctx = createFakeContext({ runtime })
+  const root = new FakeAgent('root-a')
+  const otherRoot = new FakeAgent('root-b')
+  const child = new FakeAgent('agent-a')
+  const sibling = new FakeAgent('agent-b')
+  for (const agent of [root, otherRoot, child, sibling]) ctx.agents.register(agent)
+  const live = { enabled: true, approval: 'allowed-once', permission: 'allow' as TeamWriteAccess,
+    mode: 'collaborate' as TeamMcpMode, root: root as FakeAgent, mutations: 0, approvals: 0 }
+  const boards = new Map([[root, fixtureRow('Team A')], [otherRoot, fixtureRow('Team B')]])
+  const rootFor = (agent: FakeAgent) => agent === sibling ? otherRoot : agent === child ? live.root : agent
+  const taskFor = (agent: FakeAgent, id: string) => {
+    const task = boards.get(rootFor(agent))
+    if (!task || task.id !== id) throw Object.assign(new Error('Unknown task'), { code: 'TEAM_TASK_NOT_FOUND' })
+    return task
+  }
+  ctx.setService('subagents', { rootOf: rootFor })
+  ctx.setService('approval', { request: async ({ agent }: { agent: FakeAgent }) => {
+    assert.equal(agent, child)
+    live.approvals++
+    return live.approval
+  } })
+  ctx.setService('agentTeams', {
+    isEnabled: () => live.enabled,
+    getTask: taskFor,
+    listTasks: (agent: FakeAgent) => [taskFor(agent, 'task-1')],
+    updateTask: async (agent: FakeAgent, req: Record<string, any>, signal: AbortSignal) => {
+      const task = taskFor(agent, req.taskId)
+      signal.throwIfAborted()
+      assert.equal(task.revision, req.expectedRevision)
+      const next = { ...task, revision: task.revision + 1 }
+      if (req.action === 'claim') Object.assign(next, { ownerId: agent.id, ownerName: agent.id, status: 'in_progress' })
+      else if (req.action === 'complete') next.status = 'completed'
+      else Object.assign(next, 'subject' in req ? { subject: req.subject } : {}, 'description' in req ? { description: req.description } : {})
+      boards.set(rootFor(agent), next)
+      live.mutations++
+      return next
+    },
+  })
+  const opts = (agent: FakeAgent, mode: TeamMcpMode = live.mode) => ({ ctx: ctx as any,
+    agent: agent as unknown as AdapterAgentLike, mode, currentMode: () => live.mode, writeAccess: () => live.permission })
+  return { ctx, opts, live, child, root, otherRoot, sibling, boards }
+}
+
+async function open(f: ReturnType<typeof fixture>, agent = f.child, mode?: TeamMcpMode) {
+  const bridge = await openTeamMcp(f.opts(agent, mode))
+  assert.ok(bridge)
+  assert.equal(bridge.mcpServer.type, 'http')
+  const { url, headers } = bridge.mcpServer
+  const authorization = headers?.find(header => header.name === 'Authorization')?.value
+  assert.ok(authorization)
+  const raw = (method: string, params = {}, opts: { id?: number; auth?: boolean; origin?: string } = { id: 1 }) => fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(opts.auth !== false ? { authorization } : {}),
+      ...(opts.origin ? { origin: opts.origin } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: opts.id, method, params }),
+  })
+  const rpc = async (method: string, params = {}) => (await (await raw(method, params)).json()).result
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const reply = await rpc('tools/call', { name, arguments: args })
+    return JSON.parse(reply.content[0].text)
+  }
+  return { bridge, raw, rpc, call }
+}
+
+const rev = (expected_revision: number) => ({ task_id: 'task-1', expected_revision })
+
+test('Team MCP handshake, auth, turn scope and separate boards', async t => {
+  const f = fixture()
+  assert.equal(await openTeamMcp(f.opts(f.root)), undefined, 'the Lead does not get this bridge')
+  assert.equal(await openTeamMcp(f.opts(f.child, 'off')), undefined)
+  f.ctx.setService('webServer', { host: '0.0.0.0' })
+  assert.equal(await openTeamMcp(f.opts(f.child)), undefined)
+  f.ctx.setService('webServer', { host: '127.0.0.1' })
+  const a = await open(f)
+  t.after(() => a.bridge.close())
+  const b = await open(f, f.sibling)
+  t.after(() => b.bridge.close())
+  assert.equal((await a.raw('tools/list', {}, { auth: false, id: 1 })).status, 401)
+  assert.equal((await a.raw('tools/list', {}, { origin: 'https://example.invalid', id: 1 })).status, 403)
+  const init = await a.rpc('initialize', { protocolVersion: '2025-06-18' })
+  assert.equal(init.protocolVersion, '2025-06-18')
+  assert.equal(init.serverInfo.name, TEAM_MCP_SERVER)
+  assert.equal((await a.raw('notifications/initialized', {}, {})).status, 202)
+  const catalog = (await a.rpc('tools/list')).tools
+  assert.deepEqual(catalog.map((tool: { name: string }) => tool.name),
+    ['team_task_list', 'team_task_get', 'team_task_claim', 'team_task_edit', 'team_task_complete'])
+  assert.ok(catalog.every((tool: any) => tool.inputSchema.additionalProperties === false))
+  assert.equal((await a.call('team_task_get', { task_id: 'task-1' })).code, 'TEAM_MCP_NO_ACTIVE_TURN')
+  const end = a.bridge.beginPrompt!()
+  b.bridge.beginPrompt!()
+  assert.equal((await a.call('team_task_get', { task_id: 'task-1' })).task.subject, 'Team A')
+  assert.equal((await b.call('team_task_get', { task_id: 'task-1' })).task.subject, 'Team B')
+  const listed = (await a.call('team_task_list', { scope: 'claimable' })).tasks
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].description, undefined)
+  assert.equal((await a.call('team_task_get', { task_id: 'task-1', team_id: 'root-b' })).code, 'TEAM_MCP_INVALID_ARGUMENT')
+  assert.equal((await a.call('team_task_create')).code, 'TEAM_MCP_UNKNOWN_TOOL')
+  f.live.root = f.otherRoot
+  assert.equal((await a.call('team_task_get', { task_id: 'task-1' })).code, 'TEAM_MCP_UNAVAILABLE')
+  end()
+  await a.bridge.close()
+  await assert.rejects(a.rpc('tools/list'))
+})
+
+test('Team MCP claims, edits and completes on the live owner with CAS and DSH approval', async t => {
+  const f = fixture()
+  const a = await open(f)
+  t.after(() => a.bridge.close())
+  a.bridge.beginPrompt!()
+  const call = a.call
+  assert.equal((await call('team_task_edit', { ...rev(1), subject: 'bad' })).code, 'TEAM_TASK_UNAUTHORIZED')
+  f.boards.set(f.root, fixtureRow('Blocked', { ready: false }))
+  assert.equal((await call('team_task_claim', rev(1))).code, 'TEAM_MCP_NOT_CLAIMABLE')
+  f.boards.set(f.root, fixtureRow('Unassigned'))
+  f.live.permission = 'ask'
+  f.live.approval = 'denied'
+  assert.equal((await call('team_task_claim', rev(1))).code, 'TEAM_MCP_APPROVAL_DENIED')
+  assert.equal(f.live.mutations, 0)
+  f.live.approval = 'allowed-once'
+  const claimed = await call('team_task_claim', rev(1))
+  assert.equal(claimed.task.owner, f.child.id)
+  assert.equal(claimed.task.mine, true)
+  assert.equal(claimed.task.status, 'in_progress')
+  assert.equal((await call('team_task_claim', rev(2))).code, 'TEAM_MCP_NOT_CLAIMABLE')
+  assert.equal((await call('team_task_complete', rev(1))).code, 'TEAM_TASK_STALE_REVISION')
+  const edited = await call('team_task_edit', { ...rev(2), subject: 'Revised' })
+  assert.equal(edited.task.subject, 'Revised')
+  const done = await call('team_task_complete', rev(3))
+  assert.equal(done.task.status, 'completed')
+  assert.equal(done.task.revision, 4)
+  assert.equal(f.live.mutations, 3)
+  assert.equal(f.live.approvals, 4)
+})
+
+test('Team MCP allows already assigned work, revokes access live and cancels in-flight approval', async t => {
+  const f = fixture()
+  f.boards.set(f.root, fixtureRow('Assigned', { ownerId: f.child.id, status: 'in_progress' }))
+  const a = await open(f)
+  t.after(() => a.bridge.close())
+  const parent = new AbortController()
+  a.bridge.beginPrompt!(parent.signal)
+  f.live.enabled = false
+  assert.equal((await a.call('team_task_list')).code, 'TEAM_MCP_TEAM_DISABLED')
+  f.live.enabled = true
+  f.live.mode = 'read-only'
+  assert.equal((await a.call('team_task_complete', rev(1))).code, 'TEAM_MCP_READ_ONLY')
+  f.live.mode = 'collaborate'
+  const readOnly = await open(f, f.child, 'read-only')
+  t.after(() => readOnly.bridge.close())
+  readOnly.bridge.beginPrompt!()
+  assert.equal((await readOnly.rpc('tools/list')).tools.length, 2)
+  assert.equal((await readOnly.call('team_task_complete', rev(1))).code, 'TEAM_MCP_READ_ONLY')
+  f.live.permission = 'ask'
+  f.ctx.setService('approval', { request: async () => { parent.abort(); return 'allowed-once' } })
+  assert.equal((await a.call('team_task_complete', rev(1))).code, 'TEAM_MCP_NO_ACTIVE_TURN')
+  assert.equal(f.live.mutations, 0)
+  a.bridge.beginPrompt!()
+  f.live.permission = 'deny'
+  assert.equal((await a.call('team_task_complete', rev(1))).code, 'TEAM_MCP_READ_ONLY')
+  f.live.permission = 'allow'
+  assert.equal((await a.call('team_task_complete', rev(1))).task.status, 'completed')
+  f.live.mode = 'off'
+  assert.equal((await a.rpc('tools/list')).tools.length, 0)
+  assert.equal((await a.call('team_task_list')).code, 'TEAM_MCP_UNAVAILABLE')
+  assert.equal(classifyGatewayTool('team_task_list', ['dsh-team']).eligible, false)
+})
+
+test('ACP session receives Team MCP and can ask for the details using only a task id', async () => {
+  const f = fixture()
+  const config = resolveConfig({ ...DEFAULT_CONFIG, binaryPath: 'mock-agy', teamMcpMode: 'collaborate' })
+  const adapter = new AntigravityAdapter(config, f.ctx as any, new MemoryBindingStore(), {
+    hooks: { createBridges: async () => [await openTeamMcp(f.opts(f.child))].filter(bridge => bridge !== undefined) },
+  })
+  try {
+    const request = JSON.stringify({ serverName: TEAM_MCP_SERVER, method: 'tools/call',
+      params: { name: 'team_task_get', arguments: { task_id: 'task-1' } } })
+    const chunks = []
+    for await (const chunk of adapter.stream({ provider: 'antigravity', model: 'gemini-3-pro', sessionId: f.child.id,
+      messages: [{ id: 'start', role: 'user', content: `[MCP_CALL] ${request}` }] } as any)) chunks.push(chunk)
+    const body = JSON.parse(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''))
+    assert.equal(JSON.parse(body.result.content[0].text).task.description, 'Details for Team A')
+  } finally { await adapter.dispose() }
+})

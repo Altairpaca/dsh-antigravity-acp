@@ -146,10 +146,13 @@ export function currentModelId(option: AcpConfigOption | undefined): string | un
   return values.length === 0 || values.includes(current) ? current : undefined
 }
 
-export function reasoningMetadata(option: AcpConfigOption | undefined): LlmModelReasoningInfo | undefined {
+export function reasoningMetadata(
+  option: AcpConfigOption | undefined,
+  includeCurrentAsDefault = true,
+): LlmModelReasoningInfo | undefined {
   const entries = optionEntries(option)
   if (!entries.length) return undefined
-  const current = option?.currentValue
+  const current = includeCurrentAsDefault ? option?.currentValue : undefined
   return {
     efforts: entries.map(entry => ({
       id: ReasoningEffortId(entry.value),
@@ -171,9 +174,14 @@ export function isAgentMessage(message: DshMessageLike | undefined): boolean {
   return !!message && message.role === 'user' && message.source?.kind === 'agent-message'
 }
 
-/** Human steer or opt-in DSH agent message. */
+/** DSH user-invoked `/skill-name` instructions injected by `@deepseek-ai/dsh-tool-skill`. */
+export function isSkillInvocationMessage(message: DshMessageLike | undefined): boolean {
+  return !!message && message.role === 'user' && message.source?.kind === 'skill-invocation'
+}
+
+/** Human steer, explicit `/skill-name` gesture content, or opt-in DSH agent message. */
 export function isForwardableMessage(message: DshMessageLike | undefined, forwardAgentMessages = false): boolean {
-  return isHumanMessage(message) || (forwardAgentMessages && isAgentMessage(message))
+  return isHumanMessage(message) || isSkillInvocationMessage(message) || (forwardAgentMessages && isAgentMessage(message))
 }
 
 /** Prefix that keeps the AGY-facing text honest about the sender. */

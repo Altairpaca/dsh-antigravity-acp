@@ -8,6 +8,10 @@ import type {
   PermissionStatus,
   SessionPermissionOverride,
   SubagentModelCatalog,
+  UsageQuotaBucket,
+  UsageQuotaGroup,
+  UsageQuotaState,
+  UsageQuotaStatus,
 } from '../shared/types.ts'
 import type { McpGatewaySelection, McpGatewayToolInfo, PromptAppendPreview } from '../shared/types.ts'
 
@@ -224,5 +228,45 @@ export function decodeSessionInfo(v: unknown): SessionInfo {
     reasoningEffort: (v.reasoningEffort ?? null) as string | null,
     blank: v.blank,
     active: v.active,
+  }
+}
+
+export const usageQuotaStates: readonly UsageQuotaState[] = ['idle', 'refreshing', 'ready', 'stale', 'unavailable']
+
+function isUsageBucket(value: unknown): value is UsageQuotaBucket {
+  if (!record(value) || typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || !value.name) {
+    return false
+  }
+  if (value.description !== undefined && typeof value.description !== 'string') return false
+  if (value.window !== undefined && typeof value.window !== 'string') return false
+  if (!(value.remainingFraction === null || (typeof value.remainingFraction === 'number' && Number.isFinite(value.remainingFraction)))) {
+    return false
+  }
+  if (!(value.resetTime === undefined || value.resetTime === null || typeof value.resetTime === 'string')) return false
+  if (value.disabled !== undefined && typeof value.disabled !== 'boolean') return false
+  return true
+}
+
+function isUsageGroup(value: unknown): value is UsageQuotaGroup {
+  if (!record(value) || typeof value.name !== 'string' || !value.name || !Array.isArray(value.buckets)) return false
+  if (value.description !== undefined && typeof value.description !== 'string') return false
+  return value.buckets.every(isUsageBucket)
+}
+
+export function decodeUsageQuota(v: unknown): UsageQuotaStatus {
+  if (!record(v) || !usageQuotaStates.some(s => s === v.status)
+    || !isTimestamp(v.checkedAt) || !isTimestamp(v.updatedAt)
+    || !(v.errorCode === null || typeof v.errorCode === 'string')
+    || !(v.description === null || typeof v.description === 'string')
+    || !Array.isArray(v.groups) || !v.groups.every(isUsageGroup)) {
+    throw new Error('Invalid usage quota status')
+  }
+  return {
+    status: v.status as UsageQuotaState,
+    checkedAt: v.checkedAt,
+    updatedAt: v.updatedAt,
+    errorCode: typeof v.errorCode === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(v.errorCode) ? v.errorCode : null,
+    description: v.description,
+    groups: v.groups,
   }
 }

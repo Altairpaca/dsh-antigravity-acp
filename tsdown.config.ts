@@ -8,7 +8,6 @@ const CLIENT_EXTERNALS = [
   'react-dom',
   'react-dom/client',
   '@deepseek-ai/cordis',
-  '@deepseek-ai/dsh-client-ui-primitives',
 ]
 
 function purityGate(): NonNullable<UserConfig['plugins']>[number] {

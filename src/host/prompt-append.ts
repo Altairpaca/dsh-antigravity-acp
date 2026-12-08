@@ -3,12 +3,29 @@ import type { PromptAppendPreview, PromptAppendSectionPreview } from '../shared/
 export interface AssembledSectionLike {
   readonly name: string
   readonly text: string
+  readonly interpolate?: boolean
 }
 
 export interface SystemPromptServiceLike {
   assemble(context?: Record<string, unknown>): Promise<{
     readonly sections: readonly AssembledSectionLike[]
+    readonly variables?: Readonly<Record<string, string | undefined>>
   }>
+}
+
+export interface SkillSummaryLike {
+  readonly name: string
+  readonly description?: string
+  readonly disableModelInvocation?: boolean
+  readonly modelInvocable?: boolean
+}
+
+export interface SkillsServiceLike {
+  snapshot?(options?: Record<string, unknown>): Promise<{
+    readonly skills: readonly SkillSummaryLike[]
+    readonly complete?: boolean
+  }>
+  list?(options?: Record<string, unknown>): Promise<readonly SkillSummaryLike[]>
 }
 
 export interface AgentPresetRegistryLike {
@@ -19,6 +36,8 @@ export interface AgentPresetRegistryLike {
 export interface PromptAppendContextLike {
   agentPresets?: AgentPresetRegistryLike
   systemPrompt?: SystemPromptServiceLike
+  skills?: SkillsServiceLike
+  workingDirectory?: { get?(session: unknown): string }
   get?(service: string): unknown
 }
 
@@ -129,18 +148,78 @@ function sanitizeMemoryGuidance(text: string, allowWrite: boolean): string {
  *
  * Output is strictly intended for `_meta.antigravity.systemPrompt.append` (append-only).
  */
-function getOptionalService<T>(ctx: PromptAppendContextLike, name: 'agentPresets' | 'systemPrompt'): T | undefined {
+function getOptionalService<T>(
+  ctx: PromptAppendContextLike,
+  name: 'agentPresets' | 'systemPrompt' | 'skills' | 'workingDirectory',
+): T | undefined {
   if (typeof ctx.get === 'function') {
     return ctx.get(name) as T | undefined
   }
   return ctx[name] as T | undefined
 }
 
-export async function buildPromptAppendPreview(params: {
+const TEMPLATE_VAR = /\{\{([a-z][a-z0-9_]*)\}\}/g
+
+export function interpolatePromptVariables(
+  text: string,
+  variables: Readonly<Record<string, string | undefined>>,
+): string {
+  return text.replace(TEMPLATE_VAR, (full, name: string) => {
+    const value = variables[name]
+    return typeof value === 'string' ? value : full
+  })
+}
+
+async function resolveSkillCatalogSection(params: {
   ctx: PromptAppendContextLike
   agent?: { readonly id?: string; readonly session?: unknown }
+}): Promise<string | undefined> {
+  const skillsService = getOptionalService<SkillsServiceLike>(params.ctx, 'skills')
+  if (!skillsService) return undefined
+  const wd = getOptionalService<{ get?(session: unknown): string }>(params.ctx, 'workingDirectory')
+  let cwd: string | undefined
+  if (params.agent?.session && wd?.get) {
+    try { cwd = wd.get(params.agent.session) } catch { cwd = undefined }
+  }
+  const lookup: Record<string, unknown> = {
+    ...(cwd ? { cwd } : {}),
+    ...(params.agent ? { scope: params.agent } : {}),
+  }
+  try {
+    let items: readonly SkillSummaryLike[] = []
+    if (typeof skillsService.snapshot === 'function') {
+      const snap = await skillsService.snapshot(lookup)
+      items = snap?.skills ?? []
+    } else if (typeof skillsService.list === 'function') {
+      items = (await skillsService.list(lookup)) ?? []
+    }
+    const invocable = items.filter(s => s.disableModelInvocation !== true && s.modelInvocable !== false)
+    if (invocable.length === 0) return undefined
+    const lines = invocable.map(s => {
+      const desc = (s.description ?? '').replace(/\s+/g, ' ').trim()
+      return desc ? `- \`${s.name}\`: ${desc}` : `- \`${s.name}\``
+    })
+    return [
+      'The following DSH session skills are available via the `skill` MCP tool. Call `skill` with the exact skill name before acting when a task matches a skill:',
+      '<available_skills>',
+      ...lines,
+      '</available_skills>',
+    ].join('\n')
+  } catch {
+    return undefined
+  }
+}
+
+export async function buildPromptAppendPreview(params: {
+  ctx: PromptAppendContextLike
+  agent?: {
+    readonly id?: string
+    readonly session?: unknown
+    readonly model?: { current?(): { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | undefined }
+  }
   includeMemoryGuidance?: boolean
   allowMemoryWrite?: boolean
+  includeSkillCatalog?: boolean
 }): Promise<PromptAppendPreview> {
   const agentPresets = getOptionalService<AgentPresetRegistryLike>(params.ctx, 'agentPresets')
   const presetId = params.agent?.session
@@ -148,49 +227,72 @@ export async function buildPromptAppendPreview(params: {
     : null
 
   const scopedSystemPrompt =
-    (params.agent ? (agentPresets?.serviceFor?.(params.agent, 'systemPrompt') as SystemPromptServiceLike | undefined) : undefined)
-    ?? getOptionalService<SystemPromptServiceLike>(params.ctx, 'systemPrompt')
+    getOptionalService<SystemPromptServiceLike>(params.ctx, 'systemPrompt')
+    ?? (params.agent ? (agentPresets?.serviceFor?.(params.agent, 'systemPrompt') as SystemPromptServiceLike | undefined) : undefined)
 
-  if (!scopedSystemPrompt?.assemble) {
-    return {
-      presetId,
-      appendText: '',
-      totalChars: 0,
-      sections: [],
-    }
-  }
-
-  const assembly = await scopedSystemPrompt.assemble({
-    signal: new AbortController().signal,
-    ...(params.agent ? { scope: params.agent, agent: params.agent } : {}),
-    ...(params.agent?.session ? { session: params.agent.session } : {}),
-  })
+  const currentModel = params.agent?.model?.current?.()
+  const modelSelection = currentModel?.provider && currentModel?.model ? currentModel : undefined
 
   const sectionPreviews: PromptAppendSectionPreview[] = []
   const includedChunks: string[] = []
 
-  for (const section of assembly.sections ?? []) {
-    const rawText = (section.text ?? '').trim()
-    if (!rawText) continue
-    const decision = classifyPromptSection(section.name, {
-      includeMemoryGuidance: params.includeMemoryGuidance,
+  if (scopedSystemPrompt?.assemble) {
+    const assembly = await scopedSystemPrompt.assemble({
+      signal: new AbortController().signal,
+      ...(params.agent ? { scope: params.agent, agent: params.agent } : {}),
+      ...(params.agent?.session ? { session: params.agent.session } : {}),
+      ...(modelSelection ? { modelSelection } : {}),
     })
 
-    let finalText = rawText
-    if (decision.include && MEMORY_SECTIONS.has(section.name.trim().toLowerCase())) {
-      finalText = sanitizeMemoryGuidance(rawText, params.allowMemoryWrite === true)
+    const variables: Record<string, string | undefined> = {
+      ...(assembly.variables ?? {}),
+    }
+    if (variables.model === undefined && currentModel?.model) {
+      variables.model = currentModel.model
     }
 
-    sectionPreviews.push({
-      name: section.name,
-      included: decision.include,
-      reason: decision.reason,
-      charCount: finalText.length,
-      preview: finalText.slice(0, 200),
-    })
+    for (const section of assembly.sections ?? []) {
+      const rawText = (section.text ?? '').trim()
+      if (!rawText) continue
+      const interpolated = section.interpolate === false
+        ? rawText
+        : interpolatePromptVariables(rawText, variables).trim()
+      if (!interpolated) continue
 
-    if (decision.include && finalText.length > 0) {
-      includedChunks.push(finalText)
+      const decision = classifyPromptSection(section.name, {
+        includeMemoryGuidance: params.includeMemoryGuidance,
+      })
+
+      let finalText = interpolated
+      if (decision.include && MEMORY_SECTIONS.has(section.name.trim().toLowerCase())) {
+        finalText = sanitizeMemoryGuidance(interpolated, params.allowMemoryWrite === true)
+      }
+
+      sectionPreviews.push({
+        name: section.name,
+        included: decision.include,
+        reason: decision.reason,
+        charCount: finalText.length,
+        preview: finalText.slice(0, 200),
+      })
+
+      if (decision.include && finalText.length > 0) {
+        includedChunks.push(finalText)
+      }
+    }
+  }
+
+  if (params.includeSkillCatalog) {
+    const skillText = await resolveSkillCatalogSection({ ctx: params.ctx, agent: params.agent })
+    if (skillText) {
+      sectionPreviews.push({
+        name: 'skills:catalog',
+        included: true,
+        reason: 'DSH skill catalog (skill MCP tool enabled)',
+        charCount: skillText.length,
+        preview: skillText.slice(0, 200),
+      })
+      includedChunks.push(skillText)
     }
   }
 

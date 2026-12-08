@@ -303,6 +303,8 @@ describe('host settings HTTP: GET /models', () => {
           models: [{ id: 'other-model', name: 'other-model' }],
         },
       ],
+      stale: false,
+      updatedAt: null,
     })
   })
 

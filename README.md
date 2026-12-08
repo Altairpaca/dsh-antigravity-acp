@@ -1,6 +1,6 @@
 # `@altairpaca/dsh-antigravity`
 
-Independent, full-featured Antigravity ACP plugin for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), built for `agy acp 1.5.25+` and DSH `0.2.2-rc.5+`.
+Independent Antigravity ACP integration for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), targeting `agy acp 1.5.25+` and DSH `0.2.2-rc.5+`.
 
 > **Independent Evolution & Attribution**
 > This repository evolves independently from [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT). Original MIT copyright notices are preserved in [LICENSE](./LICENSE).
@@ -17,11 +17,11 @@ dsh plugin --profile web add @altairpaca/dsh-antigravity
 dsh plugin --profile desktop add @altairpaca/dsh-antigravity
 ```
 
-After installing, check **Settings → Antigravity ACP** for the connection and model catalog, then pick an Antigravity model in a **new conversation**. The npm tarball ships built artifacts; installing from the Git URL requires `npm install && npm run build` first.
+After installing, check **Settings → Antigravity ACP** for the connection and model catalog, then pick an Antigravity model in a **new conversation**. The package is configured to include built artifacts; when working from a source checkout, run `npm install && npm run build` before loading it.
 
 ## Web settings and when they apply
 
-**Antigravity ACP** in Settings has five sections: Connection & models, Defaults, Current session, Subagents, and Advanced & diagnostics. Every ACP-related profile setting is editable here, and none of them depends on the current conversation having selected an Antigravity model.
+**Antigravity ACP** in Settings has five sections: Connection & models, Defaults, Current session, Subagents, and Advanced & diagnostics. Profile settings can be edited without selecting an Antigravity model in the current conversation. DSH’s native subagent model allowlist is managed separately.
 
 Each field states its real effect boundary:
 
@@ -31,31 +31,71 @@ Each field states its real effect boundary:
 
 **Permission sync**: by default AGY follows the conversation's DSH permission preset — `danger-full-access` turns the AGY sandbox off and treats `approval never` as allow; `workspace-write` keeps the sandbox on; `read-only` starts in ACP `plan` mode. With `approval ask`, every ACP tool request goes through DSH approval. You can switch to a manual override, or apply a per-conversation override from the Current session tab: approval and mode apply next turn, while sandbox/auto-approve need a new conversation (the UI warns when the live process has drifted).
 
-**Subagent model checkboxes**: DSH → AGY exposes AGY models as checkboxes, and the `subagent_antigravity` tool only accepts checked models. AGY → DSH exposes DSH provider/model routes as grouped checkboxes; only checked routes become bridge roles. Both apply to newly started conversations/delegations, and saved-but-offline models stay visible instead of being silently dropped.
+**Optional AGY → DSH role bridge**: In **Antigravity ACP → Subagents → DSH routes AGY may call**, select the DSH provider/model routes that AGY can delegate to. Route selections and explicit role mappings (`subagentRoleRoutes`) apply to the next AGY conversation. This is the reverse direction, not a way for DSH to start Antigravity teammates.
 
 To change startup mode or MCP tools for a draft, select an Antigravity model in a conversation that has not started its first turn. Saving a mode records a startup preference, not confirmation from AGY. A draft cannot grant tools or writes outside the active profile's policy.
 
+## Native Antigravity subagents and Team tasks
+
+DSH delegates to Antigravity through its native `subagent` tool, using `antigravity` as the model provider. The plugin does not register a separate `subagent_antigravity` tool or an Antigravity-specific subagent backend. DSH creates and manages the continuable child; the plugin connects its model turns to the official `agy acp` runtime.
+
+Team Tasks MCP is optional. It gives an Antigravity teammate access to the root session’s native DSH board under the teammate’s own identity. Keep the brief, dependencies, ownership, and progress on that board rather than copying them into each delegation prompt.
+
+### Set up and delegate
+
+1. In DSH’s **Plugins → Subagent → Model selection**, turn on **Allow agents to choose models for Subagents** and allow the intended `antigravity` provider/model route. DSH records this allowlist when a root session is created, so start a new root session after saving it.
+2. For shared board access, set **Settings → Antigravity ACP → Subagents → Team Tasks MCP** to **Off** (`off`, the default), **Read only** (`read-only`, list and get), or **Collaborate** (`collaborate`, read plus the limited actions below). Installing in the Web profile does not enable Team writes; explicitly choose **Collaborate** if you need them. A new or reconnected ACP connection registers tools and picks up expanded access. Lowering permissions on an existing connection is enforced on its next tool call, even if AGY still lists the tool.
+3. In the root session’s model and reasoning menu, turn on **Use Agent Teams**. Create a small, ready task on the root’s Team board with its brief, scope, and acceptance criteria. Use DSH’s native `subagent` with `provider: "antigravity"` and `model` set to the allowed model ID. Root Antigravity conversations and other conversations that are not DSH teammates do not receive the board tools.
+4. For the first delegation prompt, send only the task ID (replace it with the ID from your board):
+
+   ```text
+   task-1
+   ```
+
+   The teammate can use `team_task_get` to read the brief and act according to the current owner and revision. If the lead already assigned it the task, it should not claim it again.
+
+### Background work, messages, and results
+
+`subagent` returns the teammate’s name after DSH accepts the delegation, without waiting for the answer. DSH tracks it in the native subagent tree and delivers the usual completion notice to the calling agent if it is still online, normally including the final answer. A completion notice or a Team status change does not itself become an AGY prompt. Board changes do not wake idle teammates or end their waits.
+
+Use DSH’s existing `send_message` to give a running teammate new instructions or ask an idle teammate to continue. **Forward DSH agent/team messages** is on by default under **Antigravity ACP → Subagents**. An explicit Off setting prevents these messages from being forwarded to AGY. The Team MCP bridge adds no messaging tools.
+
+### Tools and permission boundaries
+
+The Team bridge uses loopback HTTP directly if the official `agy acp` advertises HTTP MCP support, and standard stdio otherwise. Both transports use the same board and permission checks.
+
+- `team_task_list` lists tasks on the root’s shared board; `team_task_get` reads one task by `task_id`, including its current revision.
+- In **Collaborate**, `team_task_claim` claims an unowned, ready task. `team_task_edit` updates the teammate’s own task details; `team_task_complete` marks its own in-progress task complete. Each write requires `task_id` and the current `expected_revision`. If the revision is stale, read the task again and recheck ownership and status before retrying.
+- Team must be enabled in the root, and the caller must be a real DSH Antigravity teammate. The bridge does not expose create, reassign, or delete. Writes remain subject to DSH permissions and approval; task ownership and write-scope hints do not grant filesystem access.
+
+### Acceptance checklist
+
+- With **Team Tasks MCP → Off**, dispatch an Antigravity teammate through native `subagent` and check that DSH shows it in the normal subagent tree. Confirm there is no separate Antigravity delegation tool.
+- In **Collaborate**, delegate a harmless unowned task using only its ID. Check that the teammate reads it, then uses current revisions to claim, edit, and complete it. Confirm that the same task shows the teammate as owner and `completed` on the lead’s board. For a task already assigned by the lead, check that no claim is needed.
+- Check that a stale revision, a blocked or already owned claim, and a write to another teammate’s task are refused without changing the board.
+- In **Read only**, check that list/get work but writes do not. In **Off**, check that a fresh connection exposes no Team tools. Downgrade an open connection and check that the next disallowed call is denied; turn off Team in the root and check that board access is denied.
+- With Team on, change a task while the teammate is idle. Check that the board change alone does not start a turn. Try `send_message` while the teammate is idle and again while it is working. Check that the same DSH teammate receives each follow-up and DSH reports completion to the caller.
+
 ## Key Features
 
-- **Native Timeline Cards (No Thinking Dump)**: Persists intermediate steps via DSH Session Format v4 `appendPluginRecord` (`plugin:antigravity/tool-call`, `plugin:antigravity/plan`, `plugin:antigravity/subagent`, `plugin:antigravity/command`), syncs ACP `plan` updates to native `todo/write` (`TodoPanel`), renders native Web Client cards (collapsible tool cards with diffs & locations, plan progress bar, subagent & command cards), and keeps `reasoning-delta` strictly for `agent_thought_chunk`.
-- **Lossless Mid-Turn Steer & Soft Cancel**: Intercepts human steers on `agent/inbox/inserted`, bypass-consumes the inbox entry, appends `user/message` (`surfaceOp: 'append'`), tracks durable `forwardedMessageIds` (eliminating `ACP_DUPLICATE_PROMPT` false positives), merges concurrent Prompt A + Prompt B into a single DSH `stream()`, and uses soft `session/cancel` without killing the live ACP subprocess.
-- **Full ACP Native Capabilities**: Supports `session/set_mode` (`default` / `accept-edits` / `plan`), real-time `usage_update` + `_meta.antigravity.tier` context window, `session_info_update` title sync, `elicitation/create` → `ctx.userQuestions`, collision-safe native slash command passthrough (`/agy-compact`, `/agy-plan`, `/agy-mode`, non-colliding commands) with silent `/compact` receipt synthesis, `session/fork`, `session/list`, `session/load`, `additionalDirectories`, and `embeddedContext`.
-- **Bidirectional Subagent Architecture**:
-  - **DSH → Antigravity**: Registers `antigravity` (plus companion mode) on `ctx.subagents.registerProvider` supporting both `one-shot` and `continuable` modes.
-  - **Antigravity → DSH**: Upgraded loopback HTTP MCP bridge supporting multi-role DSH subagent routes (`subagentRoleRoutes`), returning pure structured JSON only.
+- **Native-style tool timeline**: Chat shows compact ACP tool rows in first-observed order. Progress and results update the same row. Expand it to see reported commands, code, MCP input/output, or file diffs. DSH does not rerun these tools.
+- **Inline agent loop**: With the matching [DSH Chat compatibility build](compat/README.md), the main conversation interleaves reasoning, messages, and ACP tool calls. Reasoning within one interval shares a native disclosure, and known tools use the native DSH tool renderer. Without that Chat build, or for older records without block coordinates, tool rows keep their ordinary positions; no separate activity view is shown.
+- **Steering and soft cancel**: Send human guidance during a turn or cancel through ACP without stopping the subprocess.
+- **ACP session features**: Use mode changes, usage and title updates, native questions, session fork/list/load, additional directories, embedded context, and supported slash commands such as `/agy-compact`.
+- **Native DSH delegation**: Run Antigravity as a continuable DSH subagent through the native model allowlist, with optional access to the existing Team board.
+- **Optional reverse delegation**: Give AGY selected DSH routes through the separate AGY → DSH role bridge.
 - **Pre-Session Prompt Append & Read-Only-by-Default MCP Gateway**:
   - Extracts non-tool persona/instructions and `@changfenhuang/dsh-genui` fence syntax via `ctx.agentPresets.presetForSession` + `ctx.systemPrompt.assemble`, strictly writing to `_meta.antigravity.systemPrompt.append` (with UI preview).
   - Pre-session selectable loopback MCP Gateway defaults to `@restregular/dsh-memory` read-only tools (`memory_search`, `memory_get`, `memory_list`, `memory_scopes`), keeps all privacy write operations (`memory_save`, `memory_forget`, etc.) **OFF by default** and gated by explicit opt-in + DSH approval confirmation, supports optional read-only domain tools (e.g. `dsh-finance-tools`), and strictly excludes `dsh-context`, DSH built-in tools (`bash`/`fs`/`edit`/`todo`/`plan`), and other LLM providers.
 
-## Compliance Guarantees (Antigravity Supplemental Terms §6)
+## Integration boundaries (Antigravity Supplemental Terms §6)
 
 1. Invokes only the unmodified official `agy acp` binary.
 2. Never extracts, caches, proxies, or pools Antigravity OAuth tokens.
 3. Never overrides the system prompt or strips `agy` native tools (`_meta.antigravity.systemPrompt.append` is strictly append-only).
-4. Privacy-sensitive MCP bridges default to read-only; write tools are disabled by default and require explicit enablement plus per-call DSH human approval.
+4. The memory MCP gateway defaults to read-only; memory writes require explicit enablement and DSH human approval. The separate Team task bridge defaults to Off.
 
-## Migrating from `antigravity-native` (P5)
+## Migrating from an earlier plugin build
 
-- Package name changes from `dsh-antigravity-native` to `@altairpaca/dsh-antigravity`.
-- Unified Provider ID changes from `antigravity-native` to `antigravity` (both LLM Provider and Subagent Provider).
-- Existing `antigravity-native` sessions remain readable in DSH history; start new sessions under provider `antigravity` after replacing the plugin entry in your DSH profile `cordis.yml`.
+- If moving from `dsh-antigravity-native`, the package is now `@altairpaca/dsh-antigravity` and the model provider ID is `antigravity`. Earlier `antigravity-native` sessions remain readable in DSH history; use `antigravity` for new sessions.
+- Legacy `subagentModels`, `subagentProviderEnabled`, and `subagentDefaultMode` keys are accepted when loading old configurations for compatibility only. They no longer affect behavior and do not appear in the plugin settings. Use DSH’s native **Subagent → Model selection** instead. The separate AGY → DSH role bridge is still available.
