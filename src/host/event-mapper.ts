@@ -36,16 +36,40 @@ export function emitPluginRecord<K extends Extract<keyof PluginRecordMap, Plugin
   session.append?.(type, data, { ignorable: true })
 }
 
-/** Write DSH native `todo/write` event to drive `TodoPanel` in sync with ACP `plan`. */
+/**
+ * Write DSH's native `todo/write` event so the ACP plan drives the SAME
+ * `TodoPanel` a native turn uses, instead of a private card only this plugin can
+ * draw.
+ *
+ * Two things this must respect, both learned from `@deepseek-ai/dsh-tool-todo`:
+ *
+ * - `todo/write` is a WHOLE-LIST replacement and the `todos` projection resets
+ *   on `turn/start`. An empty plan is therefore a real state (clear the list),
+ *   not something to skip, or a stale list survives into the next turn.
+ * - Duplicate `content` is what makes the native list throw. ACP plan entries
+ *   are not deduplicated and `content` is the list's identity, so collisions are
+ *   disambiguated rather than dropped — the row the user sees must still say
+ *   what AGY said.
+ */
+export function todoListFromPlan(entries: readonly AntigravityPlanEntry[]): { content: string, status: AntigravityPlanEntry['status'] }[] {
+  const seen = new Map<string, number>()
+  return entries.map(entry => {
+    const seenCount = seen.get(entry.content) ?? 0
+    seen.set(entry.content, seenCount + 1)
+    return {
+      content: seenCount === 0 ? entry.content : `${entry.content} (${seenCount + 1})`,
+      status: entry.status,
+    }
+  })
+}
+
+/** Emit the plan as the native todo list. An empty plan clears it. */
 export function emitTodoWrite(
   session: Session | SessionLogTarget | undefined,
   entries: readonly AntigravityPlanEntry[],
 ): void {
   if (!session) return
-  const todos = entries.map(entry => ({
-    content: entry.content,
-    status: entry.status,
-  }))
+  const todos = todoListFromPlan(entries)
   if (session instanceof Session) {
     ;(session as unknown as { append(type: string, data: unknown): void }).append('todo/write', { todos })
     return
@@ -486,9 +510,9 @@ export class EventMapper {
       updatedAt: Date.now(),
     })
 
-    if (entries.length > 0) {
-      emitTodoWrite(this.callbacks.session, entries)
-    }
+    // Always mirrored, including the empty list: `todo/write` replaces the whole
+    // list, so skipping it would leave the previous plan showing.
+    emitTodoWrite(this.callbacks.session, entries)
   }
 
   private handleUsageUpdate(update: Record<string, unknown>): StreamChunk[] {

@@ -98,17 +98,20 @@ test('Team MCP handshake, auth, turn scope and separate boards', async t => {
   assert.equal(init.serverInfo.name, TEAM_MCP_SERVER)
   assert.equal((await a.raw('notifications/initialized', {}, {})).status, 202)
   const catalog = (await a.rpc('tools/list')).tools
+  // One update verb with an explicit action, matching DSH's native
+  // team_task_update so the Web client can render these rows natively.
   assert.deepEqual(catalog.map((tool: { name: string }) => tool.name),
-    ['team_task_list', 'team_task_get', 'team_task_claim', 'team_task_edit', 'team_task_complete'])
+    ['team_task_list', 'team_task_get', 'team_task_update'])
   assert.ok(catalog.every((tool: any) => tool.inputSchema.additionalProperties === false))
   assert.equal((await a.call('team_task_get', { task_id: 'task-1' })).code, 'TEAM_MCP_NO_ACTIVE_TURN')
   const end = a.bridge.beginPrompt!()
   b.bridge.beginPrompt!()
-  assert.equal((await a.call('team_task_get', { task_id: 'task-1' })).task.subject, 'Team A')
-  assert.equal((await b.call('team_task_get', { task_id: 'task-1' })).task.subject, 'Team B')
+  // Results are the task itself in DSH's native wire shape (no {ok, task} wrapper).
+  assert.equal((await a.call('team_task_get', { task_id: 'task-1' })).subject, 'Team A')
+  assert.equal((await b.call('team_task_get', { task_id: 'task-1' })).subject, 'Team B')
   const listed = (await a.call('team_task_list', { scope: 'claimable' })).tasks
   assert.equal(listed.length, 1)
-  assert.equal(listed[0].description, undefined)
+  assert.equal(listed[0].description, 'Details for Team A', 'list rows carry the native full task view')
   assert.equal((await a.call('team_task_get', { task_id: 'task-1', team_id: 'root-b' })).code, 'TEAM_MCP_INVALID_ARGUMENT')
   assert.equal((await a.call('team_task_create')).code, 'TEAM_MCP_UNKNOWN_TOOL')
   f.live.root = f.otherRoot
@@ -124,26 +127,29 @@ test('Team MCP claims, edits and completes on the live owner with CAS and DSH ap
   t.after(() => a.bridge.close())
   a.bridge.beginPrompt!()
   const call = a.call
-  assert.equal((await call('team_task_edit', { ...rev(1), subject: 'bad' })).code, 'TEAM_TASK_UNAUTHORIZED')
+  const act = (action: string) => ({ ...rev(1), action })
+  assert.equal((await call('team_task_update', { ...rev(1), action: 'edit', subject: 'bad' })).code, 'TEAM_TASK_UNAUTHORIZED')
   f.boards.set(f.root, fixtureRow('Blocked', { ready: false }))
-  assert.equal((await call('team_task_claim', rev(1))).code, 'TEAM_MCP_NOT_CLAIMABLE')
+  assert.equal((await call('team_task_update', act('claim'))).code, 'TEAM_MCP_NOT_CLAIMABLE')
   f.boards.set(f.root, fixtureRow('Unassigned'))
   f.live.permission = 'ask'
   f.live.approval = 'denied'
-  assert.equal((await call('team_task_claim', rev(1))).code, 'TEAM_MCP_APPROVAL_DENIED')
+  assert.equal((await call('team_task_update', act('claim'))).code, 'TEAM_MCP_APPROVAL_DENIED')
   assert.equal(f.live.mutations, 0)
   f.live.approval = 'allowed-once'
-  const claimed = await call('team_task_claim', rev(1))
-  assert.equal(claimed.task.owner, f.child.id)
-  assert.equal(claimed.task.mine, true)
-  assert.equal(claimed.task.status, 'in_progress')
-  assert.equal((await call('team_task_claim', rev(2))).code, 'TEAM_MCP_NOT_CLAIMABLE')
-  assert.equal((await call('team_task_complete', rev(1))).code, 'TEAM_TASK_STALE_REVISION')
-  const edited = await call('team_task_edit', { ...rev(2), subject: 'Revised' })
-  assert.equal(edited.task.subject, 'Revised')
-  const done = await call('team_task_complete', rev(3))
-  assert.equal(done.task.status, 'completed')
-  assert.equal(done.task.revision, 4)
+  const claimed = await call('team_task_update', act('claim'))
+  assert.equal(claimed.owner, f.child.id)
+  assert.equal(claimed.status, 'in_progress')
+  assert.equal((await call('team_task_update', { ...rev(2), action: 'claim' })).code, 'TEAM_MCP_NOT_CLAIMABLE')
+  assert.equal((await call('team_task_update', { ...rev(1), action: 'complete' })).code, 'TEAM_TASK_STALE_REVISION')
+  // Edit-only fields are refused on other actions instead of silently ignored.
+  assert.equal((await call('team_task_update', { ...rev(2), action: 'complete', subject: 'nope' })).code, 'TEAM_MCP_INVALID_ARGUMENT')
+  assert.equal((await call('team_task_update', { ...rev(2), action: 'edit' })).code, 'TEAM_MCP_INVALID_ARGUMENT')
+  const edited = await call('team_task_update', { ...rev(2), action: 'edit', subject: 'Revised' })
+  assert.equal(edited.subject, 'Revised')
+  const done = await call('team_task_update', { ...rev(3), action: 'complete' })
+  assert.equal(done.status, 'completed')
+  assert.equal(done.revision, 4)
   assert.equal(f.live.mutations, 3)
   assert.equal(f.live.approvals, 4)
 })
@@ -159,22 +165,22 @@ test('Team MCP allows already assigned work, revokes access live and cancels in-
   assert.equal((await a.call('team_task_list')).code, 'TEAM_MCP_TEAM_DISABLED')
   f.live.enabled = true
   f.live.mode = 'read-only'
-  assert.equal((await a.call('team_task_complete', rev(1))).code, 'TEAM_MCP_READ_ONLY')
+  assert.equal((await a.call('team_task_update', { ...rev(1), action: 'complete' })).code, 'TEAM_MCP_READ_ONLY')
   f.live.mode = 'collaborate'
   const readOnly = await open(f, f.child, 'read-only')
   t.after(() => readOnly.bridge.close())
   readOnly.bridge.beginPrompt!()
   assert.equal((await readOnly.rpc('tools/list')).tools.length, 2)
-  assert.equal((await readOnly.call('team_task_complete', rev(1))).code, 'TEAM_MCP_READ_ONLY')
+  assert.equal((await readOnly.call('team_task_update', { ...rev(1), action: 'complete' })).code, 'TEAM_MCP_READ_ONLY')
   f.live.permission = 'ask'
   f.ctx.setService('approval', { request: async () => { parent.abort(); return 'allowed-once' } })
-  assert.equal((await a.call('team_task_complete', rev(1))).code, 'TEAM_MCP_NO_ACTIVE_TURN')
+  assert.equal((await a.call('team_task_update', { ...rev(1), action: 'complete' })).code, 'TEAM_MCP_NO_ACTIVE_TURN')
   assert.equal(f.live.mutations, 0)
   a.bridge.beginPrompt!()
   f.live.permission = 'deny'
-  assert.equal((await a.call('team_task_complete', rev(1))).code, 'TEAM_MCP_READ_ONLY')
+  assert.equal((await a.call('team_task_update', { ...rev(1), action: 'complete' })).code, 'TEAM_MCP_READ_ONLY')
   f.live.permission = 'allow'
-  assert.equal((await a.call('team_task_complete', rev(1))).task.status, 'completed')
+  assert.equal((await a.call('team_task_update', { ...rev(1), action: 'complete' })).status, 'completed')
   f.live.mode = 'off'
   assert.equal((await a.rpc('tools/list')).tools.length, 0)
   assert.equal((await a.call('team_task_list')).code, 'TEAM_MCP_UNAVAILABLE')
@@ -194,6 +200,6 @@ test('ACP session receives Team MCP and can ask for the details using only a tas
     for await (const chunk of adapter.stream({ provider: 'antigravity', model: 'gemini-3-pro', sessionId: f.child.id,
       messages: [{ id: 'start', role: 'user', content: `[MCP_CALL] ${request}` }] } as any)) chunks.push(chunk)
     const body = JSON.parse(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''))
-    assert.equal(JSON.parse(body.result.content[0].text).task.description, 'Details for Team A')
+    assert.equal(JSON.parse(body.result.content[0].text).description, 'Details for Team A')
   } finally { await adapter.dispose() }
 })

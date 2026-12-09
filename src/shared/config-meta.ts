@@ -75,6 +75,9 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   { key: 'allowNonLocalhost', kind: 'checkbox', group: 'advanced', effect: 'next-conversation' },
   { key: 'generateTitle', kind: 'checkbox', group: 'advanced', effect: 'next-turn' },
   { key: 'showToolUpdates', kind: 'checkbox', group: 'advanced', effect: 'next-turn' },
+  // Display-only: the sidebar reads the stored document, so saving flips it live.
+  // It is a client render decision, not an AGY process setting.
+  { key: 'showSidebarQuota', kind: 'checkbox', group: 'advanced', effect: 'next-turn', hint: 'showSidebarQuotaHint' },
 ]
 
 const byKey = new Map(CONFIG_FIELDS.map(field => [field.key, field]))

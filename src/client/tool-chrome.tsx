@@ -8,6 +8,8 @@ const glyphs = {
   read: 'M4 2.5h5l3 3v8H4z M9 2.5v3h3 M6 8h4 M6 10.5h4',
   edit: 'm3.5 9.5 6.5-6.5 3 3-6.5 6.5L3 13z M8.5 4.5l3 3',
   search: 'M11.25 7a4.25 4.25 0 1 0-8.5 0 4.25 4.25 0 0 0 8.5 0z M10 10l3.5 3.5',
+  // Checklist: the same idea the native Team/todo rows use for a task board.
+  team: 'M6 3.5h7 M6 8h7 M6 12.5h7 M3 3.5h.01 M3 8h.01 M3 12.5h.01',
   generic: 'M8 2.5 9.5 6.5 13.5 8l-4 1.5L8 13.5l-1.5-4L2.5 8l4-1.5z',
 } as const
 

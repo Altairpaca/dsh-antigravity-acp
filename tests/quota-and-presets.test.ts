@@ -373,11 +373,23 @@ describe('Quota usage sync (host + routes + client card)', () => {
       assert.equal(refreshCount, 1)
       const quotaBox = host.querySelector('[data-agy-quota]')
       assert.ok(quotaBox)
-      assert.match(quotaBox.textContent ?? '', /Gemini Models/)
+      // The title names the product, not a bare "account quota".
+      assert.match(quotaBox.textContent ?? '', /Antigravity 账号额度/)
+      // Pool names are humanised, and each pool's verdict is its OWN:
+      // Gemini healthy, GPT/Claude exhausted — neither bleeds into the other.
+      assert.match(quotaBox.textContent ?? '', /Gemini/)
+      assert.match(quotaBox.textContent ?? '', /GPT \/ Claude/)
+      assert.match(quotaBox.textContent ?? '', /可用/)
+      assert.match(quotaBox.textContent ?? '', /本池已耗尽/)
+      // Both windows of the healthy pool survive; the disabled one says so.
       assert.match(quotaBox.textContent ?? '', /剩余 96%/)
       assert.match(quotaBox.textContent ?? '', /剩余 49%/)
-      assert.match(quotaBox.textContent ?? '', /已耗尽/)
       assert.match(quotaBox.textContent ?? '', /当前不适用/)
+      // The exhausted pool's own weekly cell is the only one marked exhausted.
+      const rows = [...quotaBox.querySelectorAll('[role="row"]')].filter(row => row.querySelector('[role="rowheader"]'))
+      assert.equal(rows.length, 2, 'one row per quota pool')
+      assert.equal(rows[0]!.getAttribute('data-tone'), 'normal')
+      assert.equal(rows[1]!.getAttribute('data-tone'), 'danger')
 
       // Embedded mode hides outer duplicate h2
       assert.equal(host.querySelector('h2'), null)

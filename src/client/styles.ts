@@ -480,61 +480,82 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
   justify-content: space-between;
   gap: 6px 12px;
 }
-.agy-quota-groups {
+.agy-quota-pool-hint { margin: 0; }
+/* The 2x2 pool grid: one ROW per pool, one COLUMN per window. */
+.agy-quota-grid {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.agy-quota-group {
+.agy-quota-grid-head,
+.agy-quota-grid-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.agy-quota-grid-head { align-items: end; }
+.agy-quota-grid-col {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  padding-bottom: 2px;
+}
+.agy-quota-grid-row {
   border-radius: 10px;
   background: var(--dsw-alias-bg-module-platform);
   padding: 10px 12px;
+}
+/* The row header owns the pool verdict; its accent never crosses into a cell. */
+.agy-quota-grid-pool {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 3px;
+  justify-content: center;
+  min-width: 0;
+  padding-left: 9px;
+  border-left: 3px solid var(--dsw-alias-border-l2);
 }
-.agy-quota-group-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.agy-quota-group-title {
+.agy-quota-grid-row[data-tone='warn'] .agy-quota-grid-pool { border-left-color: var(--dsw-alias-state-warn-primary, #d97706); }
+.agy-quota-grid-row[data-tone='danger'] .agy-quota-grid-pool { border-left-color: var(--dsw-alias-state-error-primary); }
+.agy-quota-grid-pool-name {
   font-size: 13px;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.agy-quota-windows {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 14px;
-}
-.agy-quota-window {
+.agy-quota-grid-pool-state { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.agy-quota-grid-pool-state[data-tone='danger'] { color: var(--dsw-alias-state-error-primary); }
+.agy-quota-cell {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
 }
-.agy-quota-window-head {
+.agy-quota-cell-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
 }
-.agy-quota-window-label {
+.agy-quota-cell-window {
+  font-size: 12px;
   color: var(--dsw-alias-label-secondary);
 }
-.agy-quota-window-value {
+.agy-quota-cell-value {
+  margin-left: auto;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
-.agy-quota-window-value[data-exhausted='true'] {
-  color: var(--dsw-alias-state-error-primary);
+/* A shorter bar keeps the grid visually light; the number carries the reading. */
+.agy-quota-cell-bar {
+  display: flex;
+  max-width: 160px;
 }
-.agy-quota-window-value[data-disabled='true'] {
-  color: var(--dsw-alias-label-tertiary);
-}
+.agy-quota-cell-bar > .agy-usage-bar { width: 100%; }
+.agy-quota-cell-value[data-exhausted='true'] { color: var(--dsw-alias-state-error-primary); }
+.agy-quota-cell-value[data-disabled='true'] { color: var(--dsw-alias-label-tertiary); }
 .agy-usage-bar {
   overflow: hidden;
   border-radius: 999px;
@@ -565,8 +586,210 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
 }
+/* Sidebar footer card: a bottom-pinned sibling of Settings, not a panel icon. */
+.agy-quota-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.agy-quota-foot:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.agy-quota-foot:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.agy-quota-foot[data-tone='warn'] { border-color: var(--dsw-alias-state-warn-primary, #d97706); }
+.agy-quota-foot[data-tone='danger'] { border-color: var(--dsw-alias-state-error-primary); }
+.agy-quota-foot-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.agy-quota-foot-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agy-quota-foot-spacer { flex: 1 1 auto; }
+.agy-quota-foot-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.agy-quota-foot-value[data-tone='warn'] { color: var(--dsw-alias-state-warn-label, #d97706); }
+.agy-quota-foot-value[data-tone='danger'] { color: var(--dsw-alias-state-error-primary); }
+.agy-quota-foot-pool { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.agy-quota-foot-pool-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.agy-quota-foot-pool-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+.agy-quota-foot-pool-value {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+.agy-quota-foot-pool-value[data-tone='warn'] { color: var(--dsw-alias-state-warn-label, #d97706); }
+.agy-quota-foot-pool-value[data-tone='danger'] { color: var(--dsw-alias-state-error-primary); }
+.agy-quota-foot-stamp {
+  display: flex;
+  gap: 8px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.agy-quota-foot-stamp [data-stale='true'] { color: var(--dsw-alias-state-warn-label, #d97706); }
+/* One column header names both windows, then the two columns sit side by side. */
+.agy-quota-foot-windows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 8px;
+}
+.agy-quota-foot-windows[data-windows='1'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.agy-quota-foot-window-head {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.agy-quota-foot-windows[data-windows='1'] .agy-quota-foot-window-head {
+  grid-template-columns: minmax(0, 1fr);
+}
+.agy-quota-foot-window {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 13px;
+}
+.agy-quota-foot-window-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+/* Header-only label: small, quiet, and never repeated under each bar. */
+.agy-quota-foot-window-label {
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  line-height: 13px;
+}
+.agy-quota-foot-window-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  flex: none;
+}
+.agy-quota-foot-window-value[data-tone='warn'] { color: var(--dsw-alias-state-warn-label, #d97706); }
+.agy-quota-foot-window-value[data-tone='danger'] { color: var(--dsw-alias-state-error-primary); }
+.agy-quota-foot-window-value[data-disabled='true'] { color: var(--dsw-alias-label-tertiary); }
+/* Deliberately short: the number is the reading, the bar is only a glance. */
+.agy-quota-foot-window-bar {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 40px;
+}
+.agy-quota-foot-window-bar > .agy-usage-bar { width: 100%; height: 3px; }
+.agy-quota-foot-window-reset {
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Collapsed rail: the shell gives every seat 36px, so match it. */
+.agy-quota-rail {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.agy-quota-rail:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.agy-quota-rail:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.agy-quota-ring { flex: none; }
+.agy-quota-ring-track { fill: none; stroke: var(--dsw-alias-border-l2); stroke-width: 2; }
+.agy-quota-ring-fill { fill: none; stroke: var(--dsw-alias-label-tertiary); stroke-width: 2; stroke-linecap: round; }
+.agy-quota-ring[data-tone='warn'] .agy-quota-ring-fill { stroke: var(--dsw-alias-state-warn-primary, #d97706); }
+.agy-quota-ring[data-tone='danger'] .agy-quota-ring-fill { stroke: var(--dsw-alias-state-error-primary); }
+/* Main-area panel: the layout's keyed main cell. */
+.agy-quota-panel {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  overflow-y: auto;
+  padding: 20px 24px 32px;
+  color: var(--dsw-alias-label-primary);
+}
+.agy-quota-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.agy-quota-panel-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.agy-quota-panel-actions { display: flex; gap: 8px; }
+.agy-quota-notice { margin: 0; color: var(--dsw-alias-label-secondary); }
+/* Settings-page quota grid: same 2x2 pool model, form-sized cells. */
+.agy-settings-quota-hint { margin: 0; }
+.agy-settings-quota-grid { display: flex; flex-direction: column; gap: 8px; }
+.agy-settings-quota-grid-head,
+.agy-settings-quota-grid-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 140px) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+.agy-settings-quota-grid-head > div {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  padding-bottom: 2px;
+}
+.agy-settings-quota-grid-row {
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-module-platform);
+  padding: 8px 10px;
+}
+.agy-settings-quota-pool {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  justify-content: center;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 3px solid var(--dsw-alias-border-l2);
+}
+.agy-settings-quota-grid-row[data-tone='warn'] .agy-settings-quota-pool { border-left-color: var(--dsw-alias-state-warn-primary, #d97706); }
+.agy-settings-quota-grid-row[data-tone='danger'] .agy-settings-quota-pool { border-left-color: var(--dsw-alias-state-error-primary); }
+.agy-settings-quota-pool-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agy-settings-quota-pool-state { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.agy-settings-quota-pool-state[data-tone='danger'] { color: var(--dsw-alias-state-error-primary); }
+.agy-settings-quota-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.agy-settings-quota-cell-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.agy-settings-quota-cell-label { font-size: 12px; color: var(--dsw-alias-label-secondary); }
 @media (max-width: 560px) {
-  .agy-quota-windows { grid-template-columns: minmax(0, 1fr); }
+  .agy-quota-grid-head { display: none; }
+  .agy-quota-grid-row { grid-template-columns: minmax(0, 1fr); }
+  .agy-quota-grid-pool { border-left-width: 0; padding-left: 0; }
+  .agy-settings-quota-grid-head { display: none; }
+  .agy-settings-quota-grid-row { grid-template-columns: minmax(0, 1fr); }
+  .agy-settings-quota-pool { border-left-width: 0; padding-left: 0; }
   .agy-settings-field > input, .agy-settings-field > select { flex: 1 1 100%; max-width: 100%; }
   .agy-settings-heading { align-items: flex-start; }
 }

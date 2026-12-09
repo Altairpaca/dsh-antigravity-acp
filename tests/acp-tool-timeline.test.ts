@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventMapper, type SessionLogTarget } from '../src/host/event-mapper.ts'
+import { EventMapper, todoListFromPlan, type SessionLogTarget } from '../src/host/event-mapper.ts'
 import { PLUGIN_RECORD_TYPES as types } from '../src/shared/constants.ts'
 import type { AntigravityToolCallRecord } from '../src/shared/types.ts'
 
@@ -71,4 +71,50 @@ test('hidden tool notifications do not split assistant text or write logs', () =
   ]
   assert.equal(log.length, 0)
   assert.deepEqual(chunks.flatMap(c => c.type === 'block-end' && c.block.type === 'text' ? [c.block.text] : []), ['one two'])
+})
+
+test('the ACP plan is mirrored into DSH’s native todo list, including clearing it', () => {
+  const written: Array<{ todos: Array<{ content: string, status: string }> }> = []
+  const session: SessionLogTarget = { append(type, data) {
+    if (type === 'todo/write') written.push(data as { todos: Array<{ content: string, status: string }> })
+  } }
+  const mapper = new EventMapper({ session, turn: 1, step: 1 })
+  const plan = (entries: Array<{ content: string, status: string }>) => ({
+    sessionUpdate: 'plan', entries,
+  })
+  mapper.update(plan([
+    { content: 'Read the spec', status: 'completed' },
+    { content: 'Write the code', status: 'in_progress' },
+    { content: 'Run the tests', status: 'pending' },
+  ]))
+  assert.deepEqual(written.at(-1)?.todos, [
+    { content: 'Read the spec', status: 'completed' },
+    { content: 'Write the code', status: 'in_progress' },
+    { content: 'Run the tests', status: 'pending' },
+  ])
+  // A repeated identical plan is not re-emitted (fingerprint guard).
+  mapper.update(plan([
+    { content: 'Read the spec', status: 'completed' },
+    { content: 'Write the code', status: 'in_progress' },
+    { content: 'Run the tests', status: 'pending' },
+  ]))
+  assert.equal(written.length, 1)
+  // An emptied plan must CLEAR the native list: todo/write is last-write-wins,
+  // so skipping the empty write would leave the previous plan on screen.
+  mapper.update(plan([]))
+  assert.deepEqual(written.at(-1)?.todos, [])
+})
+
+test('plan entries keep AGY’s wording even when two steps share a title', () => {
+  // Native todo rows are keyed by `content` and reject duplicates outright;
+  // dropping a step would silently lose work AGY reported.
+  assert.deepEqual(todoListFromPlan([
+    { content: 'Fix the build', status: 'pending' },
+    { content: 'Fix the build', status: 'in_progress' },
+    { content: 'Ship it', status: 'pending' },
+  ]), [
+    { content: 'Fix the build', status: 'pending' },
+    { content: 'Fix the build (2)', status: 'in_progress' },
+    { content: 'Ship it', status: 'pending' },
+  ])
 })

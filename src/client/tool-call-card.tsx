@@ -28,7 +28,7 @@ export interface NativeToolReceipt {
   readonly error?: string
 }
 
-type Variant = 'bash' | 'code' | 'mcp' | 'generic'
+type Variant = 'bash' | 'code' | 'mcp' | 'team' | 'generic'
 type Presentation = {
   variant: Variant
   name?: string
@@ -68,12 +68,33 @@ function mcpWireName(name: string | undefined) {
   return name === undefined ? null : /^mcp__([a-z0-9][a-z0-9._-]*?)__([a-z0-9_][a-z0-9._-]*)$/i.exec(name)
 }
 
+/** The DSH Team board bridge this plugin opens for a live AGY teammate. */
+const TEAM_MCP_SERVER = 'dsh-team-tasks'
+/** Native `team_task_*` tools the Web client renders with its own Team row. */
+const TEAM_TOOLS = new Set(['team_task_list', 'team_task_get', 'team_task_update'])
+
+/**
+ * Recognise a call to the Team bridge as the NATIVE team_task_* tool it stands
+ * for, so the row is rendered by DSH's own Team renderer instead of a generic
+ * MCP row. The Host already emits the native wire JSON, so only the name and
+ * server need reconciling here.
+ */
+function teamToolName(name: string | undefined, server: string | undefined): string | undefined {
+  if (name === undefined) return undefined
+  if (server !== undefined && server !== TEAM_MCP_SERVER) return undefined
+  return TEAM_TOOLS.has(name) ? name : undefined
+}
+
 function describeTool(data: AntigravityToolCallRecord): Presentation {
   const name = nonBlank(data.toolName)?.trim()
   const declaredServer = nonBlank(data.mcpServer)?.trim()
   const title = nonBlank(data.title)?.trim()
   // New explicit identifiers take precedence over the legacy exact-token title fallback.
   const mcp = mcpWireName(name ?? title)
+  // A full `mcp__server__tool` identifier carries both halves; an explicit
+  // `mcpServer` wins over the one parsed out of the name.
+  const team = teamToolName(mcp?.[2] ?? name, declaredServer ?? mcp?.[1])
+  if (team !== undefined) return { variant: 'team', name: team }
   if (declaredServer !== undefined || mcp !== null) {
     return { variant: 'mcp', name: mcp?.[2] ?? name, server: declaredServer ?? mcp?.[1] }
   }
@@ -118,6 +139,12 @@ export function nativeToolReceipt(data: AntigravityToolCallRecord): NativeToolRe
     if (data.exitCode !== undefined || (input && Object.keys(input).some(key => !source.keys.includes(key) && key !== 'description'))) return undefined
     toolName = 'run_code'
     args = { code: source.text, description: nonBlank(input?.description) ?? title }
+  } else if (variant === 'team' && name !== undefined && TEAM_TOOLS.has(name)) {
+    // The native Team row reads the tool's JSON result; it needs no exit code
+    // and no local diff, and a failed call is rendered from its own error.
+    if (data.exitCode !== undefined || data.error !== undefined) return undefined
+    toolName = name
+    args = data.input
   } else if (variant === 'mcp' && server && name && /^[a-z\d][a-z\d._-]*$/i.test(server) && /^[\w.-]+$/.test(name)) {
     if (data.exitCode !== undefined) return undefined
     toolName = `mcp__${server}__${name}`
@@ -218,7 +245,7 @@ export function ToolCallCard({ node, t: translate, closed, useDisclosure = useLo
   const stateLabel = stateKey && t(stateKey)
   const titleRaw = nonBlank(data.title)
   const title = variant === 'code' ? t('toolRunCode') : variant === 'bash' ? t('toolRunCommand')
-    : variant === 'mcp' ? t('toolMcp') : titleRaw ?? name ?? t('toolCall')
+    : variant === 'mcp' ? t('toolMcp') : variant === 'team' ? name ?? t('toolCall') : titleRaw ?? name ?? t('toolCall')
   const identity = variant === 'mcp' ? [server, name].filter(Boolean).join(' / ') : name
   const locations = data.locations?.filter(loc => nonBlank(loc.path) !== undefined) ?? []
   const locationText = (loc: (typeof locations)[number]) => loc.line === undefined ? loc.path : `${loc.path}:${loc.line}`

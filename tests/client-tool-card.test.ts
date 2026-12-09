@@ -118,6 +118,36 @@ test('Bash, TypeScript and MCP receipts go to the native renderer; no native mat
   assert.equal(seen.length, 3)
 })
 
+test('the DSH Team bridge renders as the NATIVE team_task_* row, not a generic MCP row', async t => {
+  const f = await fixture(t)
+  const seen: Array<Parameters<NonNullable<CardProps['renderObservedTool']>>[0]> = []
+  const renderObservedTool: CardProps['renderObservedTool'] = receipt => {
+    seen.push(JSON.parse(JSON.stringify(receipt)))
+    return h('span', { 'data-native-row': receipt.toolName })
+  }
+  const result = JSON.stringify({ id: 'task-1', revision: 2, subject: 'Wire the quota card', status: 'in_progress' })
+  // The bridge reports the tool under its own server, and some ACP brokers
+  // report only the wire name — both must land on the native Team renderer.
+  await f.render({ mcpServer: 'dsh-team-tasks', toolName: 'team_task_get', input: { task_id: 'task-1' }, output: result }, { renderObservedTool })
+  assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'team_task_get')
+  assert.deepEqual(seen.at(-1), { toolName: 'team_task_get', state: 'completed', args: { task_id: 'task-1' }, output: result })
+  await f.render({ toolName: 'mcp__dsh-team-tasks__team_task_update', input: { task_id: 'task-1', expected_revision: 2, action: 'complete' }, output: result }, { renderObservedTool })
+  assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'team_task_update')
+  await f.render({ mcpServer: 'dsh-team-tasks', toolName: 'team_task_list', output: JSON.stringify({ tasks: [] }) }, { renderObservedTool })
+  assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'team_task_list')
+  // Anything else on that bridge, and the same name on ANOTHER server, stays a
+  // normal MCP row: the native renderer would mis-parse a different payload.
+  await f.render({ mcpServer: 'dsh-team-tasks', toolName: 'unknown_tool', output: '{}' }, { renderObservedTool })
+  assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'mcp__dsh-team-tasks__unknown_tool')
+  await f.render({ mcpServer: 'other', toolName: 'team_task_get', output: result }, { renderObservedTool })
+  assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'mcp__other__team_task_get')
+  // A failed Team call keeps real information instead of a native failed state
+  // the adapter cannot prove from the ACP payload.
+  await f.render({ mcpServer: 'dsh-team-tasks', toolName: 'team_task_get', status: 'failed', error: 'boom', output: result }, { renderObservedTool })
+  assert.ok(!f.query('[data-native-row]'), 'a failed Team call falls back to the recorded card')
+  assert.equal(f.get('[data-glyph]').dataset.glyph, 'team')
+})
+
 test('open and focused native tool keeps its disclosure when a richer result needs the fallback', async t => {
   const f = await fixture(t)
   const renderObservedTool: CardProps['renderObservedTool'] = (_receipt, disclosure) => h('button', {

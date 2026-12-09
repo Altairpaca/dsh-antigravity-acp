@@ -32,7 +32,7 @@ const profileValue: Record<string, unknown> = {
   subagentProviderEnabled: true, subagentDefaultMode: 'one-shot',
   subagentModels: ['mock-model', 'saved-model'], teamMcpMode: 'off',
   bridgeAllowedRoutes: ['deepseek/deepseek-chat', 'legacy/model@high'], subagentRoute: '',
-  subagentRoleRoutes: {}, forwardAgentMessages: false, allowNonLocalhost: false, generateTitle: false, showToolUpdates: true,
+  subagentRoleRoutes: {}, forwardAgentMessages: false, allowNonLocalhost: false, generateTitle: false, showToolUpdates: true, showSidebarQuota: false,
   contextWindow: 200_000, maxPromptBytes: 100_000, sessionIdleTtlMs: 900_000, maxCachedSessions: 6,
 }
 const permissionState = (fields: Record<string, unknown> = {}) => ({
@@ -466,7 +466,7 @@ describe('P1: native Antigravity settings render and writes', () => {
       for (const key of ['requestTimeoutMs', 'stopGraceMs', 'contextWindow', 'maxPromptBytes', 'sessionIdleTtlMs', 'maxCachedSessions']) {
         assert.ok(state.panel().querySelector(`[data-field="${key}"] input[type=number]`), `${key} is a number input`)
       }
-      for (const key of ['allowNonLocalhost', 'generateTitle', 'showToolUpdates']) {
+      for (const key of ['allowNonLocalhost', 'generateTitle', 'showToolUpdates', 'showSidebarQuota']) {
         assert.ok(state.panel().querySelector(`[data-field="${key}"] input[type=checkbox]`), `${key} is a checkbox`)
       }
     })

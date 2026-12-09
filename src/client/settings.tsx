@@ -168,16 +168,14 @@ function formatQuotaTime(timestamp: number | null): string {
   return new Date(timestamp).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
-function formatQuotaReset(resetTime: string | null | undefined): string {
+function formatQuotaReset(resetTime: string | null | undefined, window?: string): string {
   if (!resetTime) return ''
   const parsed = new Date(resetTime)
   if (!Number.isFinite(parsed.getTime())) return resetTime
-  return parsed.toLocaleString(undefined, {
-    month: 'numeric',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  // 24-hour with no meridiem, matching the sidebar card.
+  const hour12 = false
+  if (window === 'weekly') return parsed.toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12 })
+  return parsed.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12 })
 }
 
 function quotaWindowLabel(bucket: UsageQuotaBucket, t: Translate): string {
@@ -217,52 +215,74 @@ function QuotaCard({ quota, refreshing, failed, denied, onRefresh, t }: {
     {quota && quota.groups.length === 0 && !hasError && quota.status !== 'idle' && quota.status !== 'refreshing' && (
       <p className="agy-muted">{t('quotaEmpty')}</p>
     )}
-    {quota && quota.groups.length > 0 && <div className="agy-quota-groups">
-      {quota.groups.map(group => <div className="agy-quota-group" key={group.name}>
-        <div className="agy-quota-group-head">
-          <span className="agy-quota-group-title">{group.name}</span>
-          {group.description && <small className="agy-muted">{group.description}</small>}
+    {quota && quota.groups.length > 0 && <>
+      {/* Read as a 2x2 pool grid: one ROW per pool, one COLUMN per window.
+          Each pool's verdict is derived from ITS OWN windows only. */}
+      <p className="agy-muted agy-settings-quota-hint">{t('quotaPoolHint')}</p>
+      <div className="agy-settings-quota-grid" role="table" aria-label={t('quotaPoolLabel')}>
+        <div className="agy-settings-quota-grid-head" role="row">
+          <div role="columnheader" />
+          <div role="columnheader">{t('quotaGrid5h')}</div>
+          <div role="columnheader">{t('quotaGridWeekly')}</div>
         </div>
-        <div className="agy-quota-windows">
-          {group.buckets.map(bucket => {
+        {quota.groups.map(group => {
+          const cells = group.buckets.map(bucket => {
             const disabled = bucket.disabled === true
-            const fraction = bucket.remainingFraction === null ? null : Math.max(0, Math.min(1, bucket.remainingFraction))
+            const fraction = bucket.remainingFraction === null || disabled
+              ? null : Math.max(0, Math.min(1, bucket.remainingFraction))
             const pct = fraction === null ? null : Math.round(fraction * 100)
             const exhausted = !disabled && pct !== null && pct <= 0
             const tone = disabled ? 'disabled' : exhausted ? 'danger' : pct !== null && pct <= 20 ? 'warn' : 'normal'
-            const ratio = disabled ? 0 : fraction ?? 0
-            const reset = formatQuotaReset(bucket.resetTime)
-            return <div className="agy-quota-window" key={bucket.id} title={bucket.description || undefined}>
-              <div className="agy-quota-window-head">
-                <span className="agy-quota-window-label">{quotaWindowLabel(bucket, t)}</span>
-                <span
-                  className="agy-quota-window-value"
-                  data-disabled={disabled ? 'true' : undefined}
-                  data-exhausted={exhausted ? 'true' : undefined}
-                >
-                  {disabled ? t('quotaDisabled') : exhausted ? t('quotaExhausted') : pct !== null ? t('quotaRemaining', { pct }) : t('unknown')}
+            return { bucket, disabled, exhausted, tone, ratio: disabled ? 0 : fraction ?? 0, pct }
+          })
+          const fiveHour = cells.find(cell => cell.bucket.window === '5h')
+          const weekly = cells.find(cell => cell.bucket.window === 'weekly')
+          const measurable = cells.filter(cell => cell.pct !== null)
+          const poolExhausted = measurable.length > 0 && measurable.every(cell => cell.pct === 0)
+          const poolTone = cells.some(cell => cell.tone === 'danger') ? 'danger'
+            : cells.some(cell => cell.tone === 'warn') ? 'warn'
+              : cells.every(cell => cell.tone === 'disabled') ? 'disabled' : 'normal'
+          const renderCell = (cell: typeof cells[number] | undefined, labelKey: 'quotaGrid5h' | 'quotaGridWeekly') => {
+            if (cell === undefined) return <div className="agy-settings-quota-cell" data-empty="true">
+              <span className="agy-settings-quota-cell-label">{t(labelKey)}</span>
+              <span className="agy-muted">{t('quotaNoWindows')}</span>
+            </div>
+            const reset = formatQuotaReset(cell.bucket.resetTime, cell.bucket.window)
+            return <div className="agy-settings-quota-cell" data-tone={cell.tone} title={cell.bucket.description || undefined}>
+              <div className="agy-settings-quota-cell-head">
+                <span className="agy-settings-quota-cell-label">{t(labelKey)}</span>
+                <span className="agy-quota-window-value"
+                  data-disabled={cell.disabled ? 'true' : undefined}
+                  data-exhausted={cell.exhausted ? 'true' : undefined}>
+                  {cell.disabled ? t('quotaDisabled') : cell.exhausted ? t('quotaExhausted')
+                    : cell.pct !== null ? t('quotaRemaining', { pct: cell.pct }) : t('unknown')}
                 </span>
               </div>
-              <div
-                className="agy-usage-bar"
-                role="progressbar"
-                aria-label={`${group.name} ${quotaWindowLabel(bucket, t)}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={pct ?? 0}
-              >
-                <div
-                  className="agy-usage-fill"
-                  data-tone={tone}
-                  style={{ transform: `translateX(${(ratio - 1) * 100}%)` }}
-                />
+              <div className="agy-usage-bar" role="progressbar"
+                aria-label={`${group.name} ${t(labelKey)}`}
+                aria-valuemin={0} aria-valuemax={100} aria-valuenow={cell.pct ?? 0}>
+                <div className="agy-usage-fill" data-tone={cell.tone}
+                  style={{ transform: `translateX(${(cell.ratio - 1) * 100}%)` }} />
               </div>
-              {reset && <span className="agy-quota-reset">{t('quotaReset', { time: reset })}</span>}
+              {reset && <span className="agy-quota-reset">{reset} {t('quotaResetSuffix')}</span>}
             </div>
-          })}
-        </div>
-      </div>)}
-    </div>}
+          }
+          return <div className="agy-settings-quota-grid-row" role="row" key={group.name} data-tone={poolTone}>
+            <div role="rowheader" className="agy-settings-quota-pool" title={group.description || undefined}>
+              <span className="agy-settings-quota-pool-name">
+                {/gemini/i.test(group.name) ? t('quotaPoolGemini')
+                  : /claude|gpt/i.test(group.name) ? t('quotaPoolThirdParty') : group.name}
+              </span>
+              <span className="agy-settings-quota-pool-state" data-tone={poolTone}>
+                {poolExhausted ? t('quotaPoolExhausted') : t('quotaPoolOk')}
+              </span>
+            </div>
+            <div role="cell">{renderCell(fiveHour, 'quotaGrid5h')}</div>
+            <div role="cell">{renderCell(weekly, 'quotaGridWeekly')}</div>
+          </div>
+        })}
+      </div>
+    </>}
     {quota?.description && <small className="agy-muted">{quota.description}</small>}
   </section>
 }

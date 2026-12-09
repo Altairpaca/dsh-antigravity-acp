@@ -25,6 +25,12 @@ export interface AntigravityConfig {
   allowNonLocalhost: boolean
   generateTitle: boolean
   showToolUpdates: boolean
+  /**
+   * Show the Antigravity quota card in the Web sidebar footer. This is a pure
+   * display decision owned by the client; the Host only stores it so the
+   * settings page and the sidebar read the same document.
+   */
+  showSidebarQuota: boolean
   /** Forward DSH agent/team messages into the AGY conversation as user prompts. */
   forwardAgentMessages: boolean
   defaultMode: AcpMode
@@ -62,6 +68,8 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   allowNonLocalhost: false,
   generateTitle: false,
   showToolUpdates: true,
+  // Off by default: a fresh install shows no quota surface and runs no poll.
+  showSidebarQuota: false,
   forwardAgentMessages: true,
   defaultMode: 'default',
   permissionFollowDsh: true,
@@ -101,6 +109,7 @@ export const Config = z.object({
   allowNonLocalhost: z.boolean().default(DEFAULT_CONFIG.allowNonLocalhost).volatile(),
   generateTitle: z.boolean().default(DEFAULT_CONFIG.generateTitle).volatile(),
   showToolUpdates: z.boolean().default(DEFAULT_CONFIG.showToolUpdates).volatile(),
+  showSidebarQuota: z.boolean().default(DEFAULT_CONFIG.showSidebarQuota).volatile(),
   forwardAgentMessages: z.boolean().default(DEFAULT_CONFIG.forwardAgentMessages).volatile(),
   defaultMode: z.union([...ACP_MODES]).default(DEFAULT_CONFIG.defaultMode).volatile(),
   permissionFollowDsh: z.boolean().default(DEFAULT_CONFIG.permissionFollowDsh).volatile(),
@@ -232,6 +241,7 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     allowNonLocalhost: config.allowNonLocalhost ?? DEFAULT_CONFIG.allowNonLocalhost,
     generateTitle: config.generateTitle ?? DEFAULT_CONFIG.generateTitle,
     showToolUpdates: config.showToolUpdates ?? DEFAULT_CONFIG.showToolUpdates,
+    showSidebarQuota: config.showSidebarQuota ?? DEFAULT_CONFIG.showSidebarQuota,
     forwardAgentMessages: config.forwardAgentMessages ?? DEFAULT_CONFIG.forwardAgentMessages,
     defaultMode: ACP_MODES.includes(config.defaultMode as AcpMode)
       ? (config.defaultMode as AcpMode)

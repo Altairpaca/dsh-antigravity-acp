@@ -63,6 +63,7 @@ const EFFECT_OF: Record<string, ConfigEffect> = {
   allowNonLocalhost: 'next-conversation',
   generateTitle: 'next-turn',
   showToolUpdates: 'next-turn',
+  showSidebarQuota: 'next-turn',
 }
 
 const GROUP_OF: Record<string, ConfigGroup> = {
@@ -96,6 +97,7 @@ const GROUP_OF: Record<string, ConfigGroup> = {
   allowNonLocalhost: 'advanced',
   generateTitle: 'advanced',
   showToolUpdates: 'advanced',
+  showSidebarQuota: 'advanced',
 }
 
 const KIND_OF: Record<string, ConfigFieldKind> = {
@@ -129,6 +131,7 @@ const KIND_OF: Record<string, ConfigFieldKind> = {
   allowNonLocalhost: 'checkbox',
   generateTitle: 'checkbox',
   showToolUpdates: 'checkbox',
+  showSidebarQuota: 'checkbox',
 }
 
 function unwrap<T>(value: unknown): T {
@@ -196,6 +199,7 @@ describe('config metadata completeness', () => {
         'allowNonLocalhost',
         'generateTitle',
         'showToolUpdates',
+        'showSidebarQuota',
       ],
     )
   })

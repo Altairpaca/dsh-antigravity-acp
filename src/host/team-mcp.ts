@@ -94,9 +94,13 @@ const listInput = z.strictObject({
   limit: z.number().int().min(1).max(50).optional(),
 })
 const getInput = z.strictObject(withTask)
-const updateInput = z.strictObject(withRevision)
-const editInput = z.strictObject({
+// One update tool with an explicit action, mirroring DSH's native
+// `team_task_update`. A separate claim/complete pair would each need their own
+// row shape for no gain: the action IS the comparison-and-set the board applies.
+const updateAction = z.enum(['claim', 'edit', 'complete'])
+const updateToolInput = z.strictObject({
   ...withRevision,
+  action: updateAction,
   subject: z.string().trim().min(1).max(200).optional(),
   description: z.string().trim().min(1).max(16_384).optional(),
   write_scopes: z.array(z.string().trim().min(1).max(1_024)).max(32).optional(),
@@ -106,12 +110,8 @@ const tools = {
     description: 'List tasks on your current DSH Team board. Filter by your own or claimable tasks; use team_task_get for full details.' },
   team_task_get: { write: false, schema: getInput,
     description: 'Read the full current task from your DSH Team board, including requirements, blockers, owner and revision. If the Lead sent only a task ID, call this first.' },
-  team_task_claim: { write: true, schema: updateInput,
-    description: 'Claim an unassigned pending task with no unresolved blockers. Use its latest revision; skip this if the Lead already assigned it to you.' },
-  team_task_edit: { write: true, schema: editInput,
-    description: 'Edit the title, details or advisory write scopes of a task you own, using its latest revision.' },
-  team_task_complete: { write: true, schema: updateInput,
-    description: 'Complete your own in-progress task after verifying the work, using the latest task revision.' },
+  team_task_update: { write: true, schema: updateToolInput,
+    description: 'Compare-and-set one task on your DSH Team board: action "claim" takes an unassigned ready pending task, "edit" rewrites the title/details/write scopes of a task you own, "complete" finishes your in-progress task. Always pass the latest revision from team_task_get or team_task_list.' },
 } as const
 
 type ToolName = keyof typeof tools
@@ -148,10 +148,19 @@ function rootOf(ctx: TeamContext, agent: AdapterAgentLike): AdapterAgentLike | u
   } catch { return undefined }
 }
 
-function taskView(task: TeamTask, agent: AdapterAgentLike, full: boolean) {
-  const { ownerId, ownerName, description, ...summary } = task
-  return { ...summary, owner: ownerName ?? (ownerId ? '(team member)' : null), mine: ownerId === agent.id,
-    ...(full ? { description } : {}) }
+/**
+ * One task in DSH's own wire shape.
+ *
+ * The ACP tools deliberately speak the SAME JSON as DSH's native
+ * `team_task_*` tools, not a private dialect: the Web client renders these rows
+ * with the native Team renderer, which parses that exact shape and degrades to
+ * a generic row when it does not match. `mine`/`ok` wrappers were dropped for
+ * the same reason — an extra key is not rendered, it just adds noise.
+ */
+function taskView(task: TeamTask) {
+  const { ownerId, ownerName, ...rest } = task
+  const owner = ownerName ?? ownerId
+  return owner === undefined ? rest : { ...rest, owner }
 }
 
 function jsonResult(payload: unknown, isError = false) {
@@ -226,27 +235,31 @@ export async function openTeamMcp(options: TeamMcpOptions): Promise<SessionBridg
         const { scope = 'all', cursor = 0, limit = 20 } = listInput.parse(args)
         const tasks = board.listTasks(agent).filter(task => scope === 'all'
           || (scope === 'mine' ? task.ownerId === agent.id : !task.ownerId && task.status === 'pending' && task.ready))
-        return jsonResult({ ok: true, tasks: tasks.slice(cursor, cursor + limit).map(task => taskView(task, agent, false)),
-          nextCursor: cursor + limit < tasks.length ? cursor + limit : null })
+        const page = tasks.slice(cursor, cursor + limit)
+        return jsonResult(page.length < tasks.length - cursor ? {
+          tasks: page.map(taskView), nextCursor: cursor + limit,
+        } : { tasks: page.map(taskView) })
       }
       if (name === 'team_task_get') {
         const input = getInput.parse(args)
-        return jsonResult({ ok: true, task: taskView(board.getTask(agent, input.task_id), agent, true) })
+        return jsonResult(taskView(board.getTask(agent, input.task_id)))
       }
 
-      const input = name === 'team_task_edit' ? editInput.parse(args) : updateInput.parse(args)
+      const input = updateToolInput.parse(args)
       const update: TaskUpdate = {
-        taskId: input.task_id, expectedRevision: input.expected_revision,
-        action: name === 'team_task_claim' ? 'claim' : name === 'team_task_edit' ? 'edit' : 'complete',
+        taskId: input.task_id, expectedRevision: input.expected_revision, action: input.action,
       }
-      if (name === 'team_task_edit') {
-        const edit = input as z.infer<typeof editInput>
-        if (edit.subject === undefined && edit.description === undefined && edit.write_scopes === undefined) {
+      if (update.action === 'edit') {
+        if (input.subject === undefined && input.description === undefined && input.write_scopes === undefined) {
           throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'Editing requires at least one field.')
         }
-        if (edit.subject !== undefined) update.subject = edit.subject
-        if (edit.description !== undefined) update.description = edit.description
-        if (edit.write_scopes !== undefined) update.writeScopes = edit.write_scopes
+        if (input.subject !== undefined) update.subject = input.subject
+        if (input.description !== undefined) update.description = input.description
+        if (input.write_scopes !== undefined) update.writeScopes = input.write_scopes
+      } else if (input.subject !== undefined || input.description !== undefined || input.write_scopes !== undefined) {
+        // Silently ignoring stray fields would hide a model's mistake until the
+        // next read; refuse instead, exactly as the native tool's schema does.
+        throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'subject, description and write_scopes only apply to action "edit".')
       }
       const validate = (currentBoard: AgentTeams) => {
         const task = currentBoard.getTask(agent, update.taskId)
@@ -276,7 +289,7 @@ export async function openTeamMcp(options: TeamMcpOptions): Promise<SessionBridg
       validate(liveBoard)
       // DSH owns the compare-and-set, state transition and journal flush. No retry on uncertain persistence.
       const task = await liveBoard.updateTask(agent, update, signal!)
-      return jsonResult({ ok: true, task: taskView(task, agent, true) })
+      return jsonResult(taskView(task))
     } catch (error) { return errorResult(error) }
   }
 

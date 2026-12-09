@@ -3,6 +3,7 @@ import type { ConversationNodeDefinitionInput } from '@deepseek-ai/dsh-client-ui
 import { LOCALE_NS, PLUGIN_ID, PLUGIN_NAME } from '../shared/constants.ts'
 import { timelineDefinitions } from './timeline-definitions.ts'
 import { PreSessionPanel } from './pre-session-panel.tsx'
+import { QUOTA_PANEL_ID, QuotaFooterSlot, QuotaPanelSlot } from './quota-panel.tsx'
 import { SettingsSection, type ConfigForms, type Sessions } from './settings.tsx'
 import { installStyles } from './styles.ts'
 import { dictionaries, type Translate } from './ui-copy.ts'
@@ -16,6 +17,11 @@ import {
 
 export const name = PLUGIN_NAME
 export const inject = ['slots', 'locale'] as const
+
+/** The layout service: enough of it to open and close this plugin's main panel. */
+interface LayoutService {
+  selectPanel(panelId: string | null): void
+}
 
 interface ClientContextLike {
   locale?: {
@@ -33,6 +39,7 @@ interface ClientContextLike {
   }
   get?(service: 'configForms'): ConfigForms | undefined
   get?(service: 'sessions'): Sessions | undefined
+  get?(service: 'layout'): LayoutService | undefined
   inject?(services: string[], fn: (subCtx: ClientContextLike) => void): void
   effect?(fn: () => () => void): void
 }
@@ -101,6 +108,18 @@ export function apply(ctx: ClientContextLike): void {
       else register()
     }
   }
+
+  /**
+   * Quota surfaces.
+   *
+   * The footer card is registered ALWAYS: `showSidebarQuota` is a render
+   * decision INSIDE it (it reads the stored profile document), so flipping the
+   * toggle never churns the slot ledger. The panel is its own keyed `main` cell,
+   * opened with `layout.selectPanel`, which is also how it closes.
+   */
+  const quotaFace = () => ({ configForms: ctx.get?.('configForms'), layout: ctx.get?.('layout') })
+  registerSlot('main', { key: QUOTA_PANEL_ID, inject: quotaFace }, QuotaPanelSlot)
+  registerSlot('sidebar.footer.action', { id: QUOTA_PANEL_ID, order: 10, inject: quotaFace }, QuotaFooterSlot)
 
   registerChatSlots()
   // Access the optional service only inside its Cordis injection scope.
