@@ -104,6 +104,10 @@ const FIELD_CHOICES: Partial<Record<string, readonly { value: string; label: Tex
     { value: 'allow', label: 'approvalAllow' },
     { value: 'deny', label: 'approvalDeny' },
   ],
+  showSidebarQuotaScope: [
+    { value: 'antigravity', label: 'quotaScopeAntigravity' },
+    { value: 'always', label: 'quotaScopeAlways' },
+  ],
   teamMcpMode: [
     { value: 'off', label: 'off' },
     { value: 'read-only', label: 'teamMcpReadOnly' },

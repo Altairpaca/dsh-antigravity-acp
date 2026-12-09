@@ -78,6 +78,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   // Display-only: the sidebar reads the stored document, so saving flips it live.
   // It is a client render decision, not an AGY process setting.
   { key: 'showSidebarQuota', kind: 'checkbox', group: 'advanced', effect: 'next-turn', hint: 'showSidebarQuotaHint' },
+  { key: 'showSidebarQuotaScope', kind: 'text', group: 'advanced', effect: 'next-turn', label: 'showSidebarQuotaScope', hint: 'showSidebarQuotaScopeHint' },
 ]
 
 const byKey = new Map(CONFIG_FIELDS.map(field => [field.key, field]))

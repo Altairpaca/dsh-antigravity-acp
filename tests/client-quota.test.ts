@@ -41,6 +41,7 @@ interface Fixture {
   text(): string
   respond(body: unknown): void
   fail(status: number): void
+  setProvider(next: string | undefined): Promise<void>
 }
 
 /**
@@ -86,11 +87,18 @@ const texts: Record<string, string> = {
   quotaPoolExhausted: 'This pool is exhausted', quotaPoolOk: 'Available',
   quotaPoolHint: 'Each pool tracks its own 5-hour and weekly limit; exhausting one does not affect the other.',
   quotaGrid5h: '5 hours', quotaGridWeekly: 'Weekly', quotaNoWindows: 'This pool returned no windows.',
+  showSidebarQuotaScope: 'Where the quota card shows', quotaScopeAntigravity: 'Antigravity only',
+  quotaScopeAlways: 'Every conversation',
   quotaWindow5hShort: '5-hour', quotaWindowWeeklyShort: 'Weekly', quotaStaleShort: 'Refresh failed',
   quotaResetSuffix: 'reset',
 }
 
-async function fixture(context: TestContext, startup: { showSidebarQuota?: boolean } = {}): Promise<Fixture> {
+async function fixture(context: TestContext, startup: {
+  showSidebarQuota?: boolean
+  showSidebarQuotaScope?: 'antigravity' | 'always'
+  /** The visible conversation's provider; undefined = no session on screen. */
+  provider?: string
+} = {}): Promise<Fixture> {
   // A real origin matters: the plugin resolves routes against document.baseURI.
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://127.0.0.1:3080/' })
   const { document } = dom.window
@@ -106,8 +114,47 @@ async function fixture(context: TestContext, startup: { showSidebarQuota?: boole
   // Snapshot store over the STORED profile document, which is what the card reads.
   let stored: { status: string; value: Record<string, unknown> | undefined } = startup.showSidebarQuota === undefined
     ? { status: 'loading', value: undefined }
-    : { status: 'ready', value: { showSidebarQuota: startup.showSidebarQuota } }
+    : {
+      status: 'ready',
+      value: {
+        showSidebarQuota: startup.showSidebarQuota,
+        showSidebarQuotaScope: startup.showSidebarQuotaScope ?? 'antigravity',
+      },
+    }
   const listeners = new Set<() => void>()
+
+  // A minimal `sessions` service: one session (or none) retained by mainView,
+  // plus the modelSelection projection the scope gate reads.
+  let provider = startup.provider
+  const sessionListeners = new Set<() => void>()
+  const modelListeners = new Set<() => void>()
+  const SESSION_ID = 'sess-1'
+  // Stable identities, exactly as the real snapshot stores guarantee: a fresh
+  // object per getSnapshot() would make useSyncExternalStore re-render forever.
+  let listSnapshot: { byId: Record<string, { retainedBy: { mainView: number } }> } = buildList()
+  let modelSnapshot: { next: { provider: string } | null, lastUsed: null } | null = buildModel()
+  function buildList() {
+    return provider === undefined ? { byId: {} } : { byId: { [SESSION_ID]: { retainedBy: { mainView: 1 } } } }
+  }
+  function buildModel() {
+    return provider === undefined ? null : { next: { provider }, lastUsed: null }
+  }
+  const sessionsService = {
+    list: {
+      getSnapshot: () => listSnapshot,
+      subscribe: (listener: () => void) => { sessionListeners.add(listener); return () => sessionListeners.delete(listener) },
+    },
+    binding: (id: string) => id !== SESSION_ID || provider === undefined ? undefined : {
+      session: {
+        projections: {
+          faceOf: () => ({
+            getSnapshot: () => modelSnapshot,
+            subscribe: (listener: () => void) => { modelListeners.add(listener); return () => modelListeners.delete(listener) },
+          }),
+        },
+      },
+    },
+  }
 
   context.after(async () => {
     await act(async () => root.unmount())
@@ -173,6 +220,7 @@ async function fixture(context: TestContext, startup: { showSidebarQuota?: boole
             if (service === 'layout') return {
               selectPanel: (panelId: string | null) => { ports.push(panelId === null ? 0 : 1) },
             }
+            if (service === 'sessions') return sessionsService
             return undefined
           },
         })
@@ -186,6 +234,15 @@ async function fixture(context: TestContext, startup: { showSidebarQuota?: boole
   }
   // Exposed for the tests that flip the toggle after mount.
   ;(dom.window as unknown as { __setStored: typeof setStored }).__setStored = setStored
+  const setProvider = async (next: string | undefined) => {
+    provider = next
+    listSnapshot = buildList()
+    modelSnapshot = buildModel()
+    await act(async () => {
+      for (const listener of sessionListeners) listener()
+      for (const listener of modelListeners) listener()
+    })
+  }
 
   const query = (selector: string) => document.querySelector<HTMLElement>(selector)
   async function render(slot: string, props: Record<string, unknown> = {}) {
@@ -202,6 +259,7 @@ async function fixture(context: TestContext, startup: { showSidebarQuota?: boole
     render, slots, requests, ports, document, query,
     get(selector) { const element = query(selector); assert.ok(element, `missing ${selector}`); return element },
     text: () => document.getElementById('root')?.textContent ?? '',
+    setProvider,
     respond(body) { pending.push({ body }) },
     fail(status) { pending.push({ status }) },
   }
@@ -217,14 +275,14 @@ const footerKey = 'sidebar.footer.action:antigravity-quota'
 const panelKey = 'main:antigravity-quota'
 
 test('an OFF toggle renders no quota card and issues no request', async t => {
-  const f = await fixture(t, { showSidebarQuota: false })
+  const f = await fixture(t, { showSidebarQuota: false, provider: 'antigravity' })
   await f.render(footerKey)
   assert.equal(f.text(), '', 'a disabled card draws nothing')
   assert.deepEqual(f.requests, [], 'a fresh install polls nothing')
 })
 
 test('a document that has not loaded yet stays silent instead of flashing a card', async t => {
-  const f = await fixture(t)
+  const f = await fixture(t, { provider: 'antigravity' })
   await f.render(footerKey)
   assert.equal(f.text(), '', 'loading is not a reason to draw a quota surface')
   assert.deepEqual(f.requests, [])
@@ -234,7 +292,7 @@ test('a document that has not loaded yet stays silent instead of flashing a card
 })
 
 test('the card keeps the two pools SEPARATE and never merges their verdicts', async t => {
-  const f = await fixture(t, { showSidebarQuota: true })
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   await f.render(footerKey)
 
   // One row per pool, not one combined figure.
@@ -257,39 +315,45 @@ test('the card keeps the two pools SEPARATE and never merges their verdicts', as
   assert.deepEqual(f.ports, [1], 'opening is exactly layout.selectPanel(id)')
 })
 
-test('the card names the windows in a HEADER, not on every bar', async t => {
-  const f = await fixture(t, { showSidebarQuota: true })
+test('each window names itself on its RESET line, so no header row is needed', async t => {
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   await f.render(footerKey)
 
-  // The window names appear ONCE per pool, in the column header.
-  const heads = Array.from(f.document.querySelectorAll('.agy-quota-foot-window-head'))
-  assert.equal(heads.length, 2, 'one header per pool')
-  assert.deepEqual(Array.from(heads[0]!.querySelectorAll('.agy-quota-foot-window-label')).map(n => n.textContent),
-    ['5-hour', 'Weekly'])
+  // The old shared header row is gone: that row cost vertical space.
+  assert.equal(f.document.querySelectorAll('.agy-quota-foot-window-head').length, 0,
+    'no separate header row')
 
-  // No bar repeats its own label: that space now belongs to the bar.
-  const bars = Array.from(f.document.querySelectorAll('.agy-quota-foot-window'))
-  assert.equal(bars.length, 4)
-  assert.equal(f.document.querySelectorAll('.agy-quota-foot-window-row .agy-quota-foot-window-label').length, 0,
-    'labels live only in the header')
+  // Every window still states WHICH limit it is — now on its reset line.
+  const lines = Array.from(f.document.querySelectorAll('.agy-quota-foot-window'))
+  assert.equal(lines.length, 4)
+  assert.deepEqual(lines.map(line =>
+    line.querySelector('.agy-quota-foot-window-reset .agy-quota-foot-window-label')?.textContent),
+    ['5-hour', 'Weekly', '5-hour', 'Weekly'])
 
-  // The header is a real 2-column grid, and the bars are no longer clamped short.
+  // A window therefore costs exactly two rows: reading+bar, then name+reset.
+  const first = lines[0]!
+  assert.equal(first.children.length, 2, 'reading+bar, then name+reset — nothing more')
+  assert.match(first.querySelector('.agy-quota-foot-window-row')!.textContent ?? '', /96% left/)
+  const resetLine = first.querySelector('.agy-quota-foot-window-reset')!
+  assert.match(resetLine.textContent ?? '', /5-hour/)
+  assert.match(resetLine.textContent ?? '', /reset$/)
+
+  // Values/bars appear once each, never duplicated into the label row.
+  assert.equal(f.document.querySelectorAll('.agy-quota-foot-window-value').length, 4)
+  assert.equal(f.document.querySelectorAll('.agy-quota-foot-window-reset-time').length, 3,
+    'three measurable windows carry a reset; the disabled one does not')
+
+  // Side-by-side columns survive.
   const grid = f.get('.agy-quota-foot-windows')
   assert.equal(grid.getAttribute('data-windows'), '2')
-  const css = f.document.defaultView!.getComputedStyle(grid)
-  assert.match(css.display, /grid/)
-  assert.match(css.gridTemplateColumns, /1fr 1fr|repeat\(2/)
-  // Unset max-width reads as '' in jsdom; what matters is that the old 46px
-  // clamp is gone, so the bar grows into the space the labels gave up.
-  const barWidth = f.document.defaultView!.getComputedStyle(f.get('.agy-quota-foot-window-bar')).maxWidth
-  assert.ok(barWidth === '' || barWidth === 'none', `the 46px clamp must be gone, got "${barWidth}"`)
+  assert.match(f.document.defaultView!.getComputedStyle(grid).gridTemplateColumns, /1fr 1fr|repeat\(2/)
 })
 
 test('the reset stamp is 24-hour, has no AM/PM and no “at/重置于” prefix', async t => {
-  const f = await fixture(t, { showSidebarQuota: true })
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   await f.render(footerKey)
 
-  const resets = Array.from(f.document.querySelectorAll('.agy-quota-foot-window-reset')).map(n => n.textContent ?? '')
+  const resets = Array.from(f.document.querySelectorAll('.agy-quota-foot-window-reset-time')).map(n => n.textContent ?? '')
   assert.equal(resets.length, 3, 'the three measurable windows state a reset')
   for (const text of resets) {
     // Trailing word only: "<time> reset", never "Resets at <time>" / "重置于 <time>".
@@ -307,7 +371,7 @@ test('the reset stamp is 24-hour, has no AM/PM and no “at/重置于” prefix'
 })
 
 test('the panel lays the pools out as a 2x2 grid: pool per row, window per column', async t => {
-  const f = await fixture(t, { showSidebarQuota: true })
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   await f.render(panelKey)
 
   // The title names the PRODUCT, not a generic "account quota".
@@ -341,7 +405,7 @@ test('the panel lays the pools out as a 2x2 grid: pool per row, window per colum
 })
 
 test('the panel refreshes and closes', async t => {
-  const f = await fixture(t, { showSidebarQuota: true })
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   await f.render(panelKey)
   const buttons = Array.from(f.document.querySelectorAll('button'))
   const refresh = buttons.find(button => (button.textContent ?? '').includes('Refresh quota'))
@@ -356,14 +420,14 @@ test('the panel refreshes and closes', async t => {
 })
 
 test('the collapsed rail degrades to one glyph button', async t => {
-  const f = await fixture(t, { showSidebarQuota: true })
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   await f.render(footerKey, { wide: false })
   assert.ok(f.query('.agy-quota-rail'), 'the rail variant is used')
   assert.equal(f.query('.agy-quota-foot'), null)
 })
 
 test('one exhausted pool never exhausts the other, and a disabled window is not 0%', async t => {
-  const f = await fixture(t, { showSidebarQuota: true })
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   // Gemini fully spent; GPT/Claude healthy on both windows.
   f.respond({
     ...QUOTA_READY,
@@ -390,9 +454,55 @@ test('one exhausted pool never exhausts the other, and a disabled window is not 
 })
 
 test('a denied or failing read explains itself instead of showing an empty board', async t => {
-  const denied = await fixture(t, { showSidebarQuota: true })
+  const denied = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
   denied.fail(401)
   await denied.render(panelKey)
   assert.match(denied.text(), /No permission to read quota/)
   assert.equal(denied.query('.agy-quota-groups'), null)
+})
+
+/* ------------------------------------------------------------------ *
+ * showSidebarQuotaScope: who sees the card
+ * ------------------------------------------------------------------ */
+
+test('scope "antigravity": the card shows only while an AGY conversation is on screen', async t => {
+  const f = await fixture(t, { showSidebarQuota: true, showSidebarQuotaScope: 'antigravity', provider: 'antigravity' })
+  await f.render(footerKey)
+  assert.ok(f.query('.agy-quota-foot'), 'visible in an Antigravity conversation')
+
+  // Switching to another provider hides it — and stops polling.
+  const before = f.requests.length
+  await f.setProvider('opencode-go')
+  assert.equal(f.query('.agy-quota-foot'), null, 'hidden outside an Antigravity conversation')
+
+  // Returning to Antigravity brings it back without re-registering the slot.
+  await f.setProvider('antigravity')
+  assert.ok(f.query('.agy-quota-foot'), 'visible again in an Antigravity conversation')
+  assert.ok(f.requests.length >= before)
+})
+
+test('scope "antigravity": no session on screen means no card', async t => {
+  const f = await fixture(t, { showSidebarQuota: true, showSidebarQuotaScope: 'antigravity', provider: undefined })
+  await f.render(footerKey)
+  assert.equal(f.text(), '', 'an unknown conversation is never assumed to be Antigravity')
+  assert.deepEqual(f.requests, [], 'and it polls nothing')
+})
+
+test('scope "always": the card shows in every conversation', async t => {
+  const f = await fixture(t, { showSidebarQuota: true, showSidebarQuotaScope: 'always', provider: 'opencode-go' })
+  await f.render(footerKey)
+  assert.ok(f.query('.agy-quota-foot'), 'visible even outside an Antigravity conversation')
+
+  await f.setProvider(undefined)
+  assert.ok(f.query('.agy-quota-foot'), 'still visible with no session on screen')
+
+  await f.setProvider('antigravity')
+  assert.ok(f.query('.agy-quota-foot'))
+})
+
+test('the master toggle still wins over the scope', async t => {
+  const f = await fixture(t, { showSidebarQuota: false, showSidebarQuotaScope: 'always', provider: 'antigravity' })
+  await f.render(footerKey)
+  assert.equal(f.text(), '', 'an OFF toggle hides the card regardless of scope')
+  assert.deepEqual(f.requests, [])
 })

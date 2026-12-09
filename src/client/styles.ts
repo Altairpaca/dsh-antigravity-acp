@@ -650,19 +650,10 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
 .agy-quota-foot-windows[data-windows='1'] {
   grid-template-columns: minmax(0, 1fr);
 }
-.agy-quota-foot-window-head {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.agy-quota-foot-windows[data-windows='1'] .agy-quota-foot-window-head {
-  grid-template-columns: minmax(0, 1fr);
-}
 .agy-quota-foot-window {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   font-size: 10px;
   line-height: 13px;
@@ -698,9 +689,20 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
   min-width: 40px;
 }
 .agy-quota-foot-window-bar > .agy-usage-bar { width: 100%; height: 3px; }
+/* Name + reset time share one line; this is what saves a whole row per window. */
 .agy-quota-foot-window-reset {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
+}
+.agy-quota-foot-window-reset .agy-quota-foot-window-label {
+  flex: none;
+}
+.agy-quota-foot-window-reset-time {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

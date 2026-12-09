@@ -117,7 +117,11 @@ export function apply(ctx: ClientContextLike): void {
    * toggle never churns the slot ledger. The panel is its own keyed `main` cell,
    * opened with `layout.selectPanel`, which is also how it closes.
    */
-  const quotaFace = () => ({ configForms: ctx.get?.('configForms'), layout: ctx.get?.('layout') })
+  const quotaFace = () => ({
+    configForms: ctx.get?.('configForms'),
+    layout: ctx.get?.('layout'),
+    sessions: ctx.get?.('sessions'),
+  })
   registerSlot('main', { key: QUOTA_PANEL_ID, inject: quotaFace }, QuotaPanelSlot)
   registerSlot('sidebar.footer.action', { id: QUOTA_PANEL_ID, order: 10, inject: quotaFace }, QuotaFooterSlot)
 

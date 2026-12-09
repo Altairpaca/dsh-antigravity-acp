@@ -64,6 +64,7 @@ const EFFECT_OF: Record<string, ConfigEffect> = {
   generateTitle: 'next-turn',
   showToolUpdates: 'next-turn',
   showSidebarQuota: 'next-turn',
+  showSidebarQuotaScope: 'next-turn',
 }
 
 const GROUP_OF: Record<string, ConfigGroup> = {
@@ -98,6 +99,7 @@ const GROUP_OF: Record<string, ConfigGroup> = {
   generateTitle: 'advanced',
   showToolUpdates: 'advanced',
   showSidebarQuota: 'advanced',
+  showSidebarQuotaScope: 'advanced',
 }
 
 const KIND_OF: Record<string, ConfigFieldKind> = {
@@ -132,6 +134,7 @@ const KIND_OF: Record<string, ConfigFieldKind> = {
   generateTitle: 'checkbox',
   showToolUpdates: 'checkbox',
   showSidebarQuota: 'checkbox',
+  showSidebarQuotaScope: 'text',
 }
 
 function unwrap<T>(value: unknown): T {
@@ -200,6 +203,7 @@ describe('config metadata completeness', () => {
         'generateTitle',
         'showToolUpdates',
         'showSidebarQuota',
+        'showSidebarQuotaScope',
       ],
     )
   })

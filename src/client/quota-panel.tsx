@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { UsageQuotaBucket, UsageQuotaGroup, UsageQuotaStatus } from '../shared/types.ts'
 import { decodeUsageQuota, HttpError, post, useResource } from './requests.ts'
 import type { Translate } from './ui-copy.ts'
@@ -362,8 +362,11 @@ function PoolWindowLine({ pool, reading, t }: {
         <Bar reading={reading} label={`${poolName} ${windowText}`} t={t} />
       </span>
     </span>
-    {/* Trailing "resets" word only: no "Resets at", no AM/PM. */}
-    {reset && <span className="agy-quota-foot-window-reset">{reset} {t('quotaResetSuffix')}</span>}
+    {/* The window NAME rides the reset line, so a window costs two rows, not three. */}
+    <span className="agy-quota-foot-window-reset">
+      <span className="agy-quota-foot-window-label">{compactWindowLabel(reading.bucket, t)}</span>
+      {reset && <span className="agy-quota-foot-window-reset-time">{reset} {t('quotaResetSuffix')}</span>}
+    </span>
   </span>
 }
 
@@ -381,12 +384,8 @@ function PoolRow({ pool, t }: { readonly pool: QuotaPool; readonly t: Translate 
         {pool.exhausted ? t('quotaPoolExhausted') : worstText(pool, t)}
       </span>
     </span>
-    {/* Column headers name the two windows ONCE, so no bar repeats its label. */}
+    {/* No header row: each window's name sits on its own reset line. */}
     <span className="agy-quota-foot-windows" data-windows={columns}>
-      <span className="agy-quota-foot-window-head">
-        {pool.fiveHour && <span className="agy-quota-foot-window-label">{compactWindowLabel(pool.fiveHour.bucket, t)}</span>}
-        {pool.weekly && <span className="agy-quota-foot-window-label">{compactWindowLabel(pool.weekly.bucket, t)}</span>}
-      </span>
       {pool.fiveHour && <PoolWindowLine pool={pool} reading={pool.fiveHour} t={t} />}
       {pool.weekly && <PoolWindowLine pool={pool} reading={pool.weekly} t={t} />}
       {pool.fiveHour === undefined && pool.weekly === undefined && pool.readings.map(reading =>
@@ -532,6 +531,88 @@ interface ConfigFormsLike {
   get(id: string): ConfigFormLike
 }
 
+/** One row of the session list; `retainedBy.mainView` marks the visible one. */
+interface SessionRowLike {
+  readonly retainedBy: Readonly<{ mainView?: number }>
+}
+
+interface SessionListStateLike {
+  readonly byId: Record<string, SessionRowLike>
+}
+
+interface SessionsLike {
+  readonly list: {
+    getSnapshot(): SessionListStateLike
+    subscribe(listener: () => void): () => void
+  }
+  binding(id: string): {
+    readonly session: { readonly projections: { faceOf(key: string): {
+      getSnapshot(): unknown
+      subscribe(listener: () => void): () => void
+    } } }
+  } | undefined
+}
+
+/**
+ * The conversation currently on screen.
+ *
+ * Mirrors the rule the Settings page uses: exactly one session may be retained
+ * by `mainView`. Zero or several means the answer is unknown, and an unknown
+ * session must never be assumed to be an Antigravity one.
+ */
+function useMainSessionId(sessions: SessionsLike | undefined): string | undefined {
+  // These two callbacks are part of React's dependency comparison, so they must
+  // keep a stable identity across renders: an inline arrow would resubscribe on
+  // every render.
+  const subscribe = useMemo(
+    () => sessions ? (listener: () => void) => sessions.list.subscribe(listener) : NO_SUBSCRIBE,
+    [sessions],
+  )
+  const getSnapshot = useMemo(
+    () => sessions ? () => sessions.list.getSnapshot() : NO_VALUE,
+    [sessions],
+  )
+  const list = useSyncExternalStore(subscribe, getSnapshot, NO_VALUE)
+  return mainSessionIdOf(list)
+}
+
+/** Pure so it can be memoised by the caller and unit-tested on its own. */
+function mainSessionIdOf(list: SessionListStateLike | undefined): string | undefined {
+  if (list === undefined) return undefined
+  const ids = Object.keys(list.byId)
+  const retained = ids.filter(id => ((list.byId[id]?.retainedBy.mainView) ?? 0) > 0)
+  return retained.length === 1 ? retained[0] : undefined
+}
+
+/**
+ * Whether the visible conversation is running THIS plugin's provider.
+ *
+ * Read from the live `modelSelection` projection rather than from a draft: a
+ * session that merely has Antigravity selected but has not started still counts,
+ * because that is what the user is looking at.
+ */
+function useConversationIsAntigravity(sessions: SessionsLike | undefined, sessionId: string | undefined): boolean {
+  const face = useMemo(
+    () => sessions !== undefined && sessionId !== undefined
+      ? sessions.binding(sessionId)?.session.projections.faceOf('modelSelection')
+      : undefined,
+    [sessions, sessionId],
+  )
+  const subscribe = useMemo(
+    () => face ? (listener: () => void) => face.subscribe(listener) : NO_SUBSCRIBE,
+    [face],
+  )
+  const getSnapshot = useMemo(
+    () => face ? () => face.getSnapshot() : NO_VALUE,
+    [face],
+  )
+  const value = useSyncExternalStore(subscribe, getSnapshot, NO_VALUE)
+  if (value === null || typeof value !== 'object') return false
+  const record = value as { next?: { provider?: unknown } | null, lastUsed?: { provider?: unknown } | null }
+  const provider = record.next?.provider ?? record.lastUsed?.provider
+  return provider === 'antigravity'
+}
+
 interface LayoutLike {
   selectPanel(panelId: string | null): void
 }
@@ -546,27 +627,44 @@ const NO_VALUE = () => undefined
  * sidebar, while a landed save flips it live. Until the document loads the
  * answer is `false`, so a cold start never flashes a quota card.
  */
-function useSidebarQuotaEnabled(configForms: ConfigFormsLike | undefined): boolean {
+function useSidebarQuotaSettings(configForms: ConfigFormsLike | undefined): {
+  readonly enabled: boolean
+  readonly scope: 'antigravity' | 'always'
+} {
   const form = configForms?.get('antigravity')
-  const snapshot = useSyncExternalStore(
-    form ? listener => form.subscribe(listener) : NO_SUBSCRIBE,
-    form ? () => form.getSnapshot() : NO_VALUE,
-    NO_VALUE,
+  const subscribe = useMemo(
+    () => form ? (listener: () => void) => form.subscribe(listener) : NO_SUBSCRIBE,
+    [form],
   )
-  return snapshot?.status === 'ready' && snapshot.value?.showSidebarQuota === true
+  const getSnapshot = useMemo(
+    () => form ? () => form.getSnapshot() : NO_VALUE,
+    [form],
+  )
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, NO_VALUE)
+  const ready = snapshot?.status === 'ready'
+  return {
+    enabled: ready && snapshot.value?.showSidebarQuota === true,
+    // An unknown scope falls back to the narrower one: never show more than asked.
+    scope: snapshot?.value?.showSidebarQuotaScope === 'always' ? 'always' : 'antigravity',
+  }
 }
 
 /** `sidebar.footer.action` contributor: the collapsed rail and the expanded card. */
-export function QuotaFooterSlot({ wide, configForms, layout, t }: {
+export function QuotaFooterSlot({ wide, configForms, layout, sessions, t }: {
   readonly wide?: boolean
   readonly configForms?: ConfigFormsLike
   readonly layout?: LayoutLike
+  readonly sessions?: SessionsLike
   readonly t: Translate
 }) {
-  const enabled = useSidebarQuotaEnabled(configForms)
+  const { enabled, scope } = useSidebarQuotaSettings(configForms)
+  const sessionId = useMainSessionId(sessions)
+  const isAntigravity = useConversationIsAntigravity(sessions, sessionId)
+  // `always` ignores the conversation; `antigravity` requires proving it.
+  const visible = enabled && (scope === 'always' || isAntigravity)
   return <QuotaFooterEntry
     wide={wide !== false}
-    showQuota={enabled}
+    showQuota={visible}
     open={() => { layout?.selectPanel(QUOTA_PANEL_ID) }}
     t={t}
   />

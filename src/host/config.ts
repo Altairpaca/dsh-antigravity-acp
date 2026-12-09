@@ -31,6 +31,12 @@ export interface AntigravityConfig {
    * settings page and the sidebar read the same document.
    */
   showSidebarQuota: boolean
+  /**
+   * Where the sidebar quota card appears. `antigravity` limits it to
+   * conversations whose model selection is this plugin's provider; `always`
+   * shows it in every conversation. Display-only, like `showSidebarQuota`.
+   */
+  showSidebarQuotaScope: 'antigravity' | 'always'
   /** Forward DSH agent/team messages into the AGY conversation as user prompts. */
   forwardAgentMessages: boolean
   defaultMode: AcpMode
@@ -70,6 +76,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   showToolUpdates: true,
   // Off by default: a fresh install shows no quota surface and runs no poll.
   showSidebarQuota: false,
+  showSidebarQuotaScope: 'antigravity',
   forwardAgentMessages: true,
   defaultMode: 'default',
   permissionFollowDsh: true,
@@ -110,6 +117,7 @@ export const Config = z.object({
   generateTitle: z.boolean().default(DEFAULT_CONFIG.generateTitle).volatile(),
   showToolUpdates: z.boolean().default(DEFAULT_CONFIG.showToolUpdates).volatile(),
   showSidebarQuota: z.boolean().default(DEFAULT_CONFIG.showSidebarQuota).volatile(),
+  showSidebarQuotaScope: z.union(['antigravity', 'always']).default(DEFAULT_CONFIG.showSidebarQuotaScope).volatile(),
   forwardAgentMessages: z.boolean().default(DEFAULT_CONFIG.forwardAgentMessages).volatile(),
   defaultMode: z.union([...ACP_MODES]).default(DEFAULT_CONFIG.defaultMode).volatile(),
   permissionFollowDsh: z.boolean().default(DEFAULT_CONFIG.permissionFollowDsh).volatile(),
@@ -242,6 +250,7 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     generateTitle: config.generateTitle ?? DEFAULT_CONFIG.generateTitle,
     showToolUpdates: config.showToolUpdates ?? DEFAULT_CONFIG.showToolUpdates,
     showSidebarQuota: config.showSidebarQuota ?? DEFAULT_CONFIG.showSidebarQuota,
+    showSidebarQuotaScope: config.showSidebarQuotaScope === 'always' ? 'always' : DEFAULT_CONFIG.showSidebarQuotaScope,
     forwardAgentMessages: config.forwardAgentMessages ?? DEFAULT_CONFIG.forwardAgentMessages,
     defaultMode: ACP_MODES.includes(config.defaultMode as AcpMode)
       ? (config.defaultMode as AcpMode)

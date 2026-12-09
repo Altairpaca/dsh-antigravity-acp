@@ -32,7 +32,7 @@ const profileValue: Record<string, unknown> = {
   subagentProviderEnabled: true, subagentDefaultMode: 'one-shot',
   subagentModels: ['mock-model', 'saved-model'], teamMcpMode: 'off',
   bridgeAllowedRoutes: ['deepseek/deepseek-chat', 'legacy/model@high'], subagentRoute: '',
-  subagentRoleRoutes: {}, forwardAgentMessages: false, allowNonLocalhost: false, generateTitle: false, showToolUpdates: true, showSidebarQuota: false,
+  subagentRoleRoutes: {}, forwardAgentMessages: false, allowNonLocalhost: false, generateTitle: false, showToolUpdates: true, showSidebarQuota: false, showSidebarQuotaScope: 'antigravity',
   contextWindow: 200_000, maxPromptBytes: 100_000, sessionIdleTtlMs: 900_000, maxCachedSessions: 6,
 }
 const permissionState = (fields: Record<string, unknown> = {}) => ({
