@@ -4,13 +4,13 @@ const STYLE_TAG_ID = `${PLUGIN_ID}/styles`
 
 const CSS_TEXT = `
 .agy-card {
-  border: 1px solid var(--dsw-border, rgba(128, 128, 128, 0.22));
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.22));
   border-radius: 10px;
-  background: var(--dsw-surface-secondary, rgba(128, 128, 128, 0.06));
+  background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.06));
   margin: 6px 0;
   overflow: hidden;
   font-size: 13px;
-  color: var(--dsw-text-primary, inherit);
+  color: var(--dsw-alias-label-primary, inherit);
 }
 .agy-card-header {
   display: flex;
@@ -27,7 +27,7 @@ const CSS_TEXT = `
   font: inherit;
 }
 .agy-card-header:hover {
-  background: var(--dsw-surface-hover, rgba(128, 128, 128, 0.08));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.08));
 }
 .agy-badge {
   display: inline-flex;
@@ -43,7 +43,7 @@ const CSS_TEXT = `
 .agy-badge-running { background: rgba(101, 142, 255, 0.16); color: #658eff; }
 .agy-badge-completed { background: rgba(46, 160, 67, 0.16); color: #2ea043; }
 .agy-badge-failed { background: rgba(248, 81, 73, 0.16); color: #f85149; }
-.agy-badge-pending { background: rgba(139, 148, 158, 0.18); color: var(--dsw-text-secondary, #8b949e); }
+.agy-badge-pending { background: rgba(139, 148, 158, 0.18); color: var(--dsw-alias-label-secondary, #8b949e); }
 .agy-card-title {
   flex: 1;
   font-weight: 500;
@@ -53,10 +53,10 @@ const CSS_TEXT = `
 }
 .agy-card-meta {
   font-size: 11px;
-  color: var(--dsw-text-secondary, #8b949e);
+  color: var(--dsw-alias-label-secondary, #8b949e);
 }
 .agy-card-body {
-  border-top: 1px solid var(--dsw-border, rgba(128, 128, 128, 0.16));
+  border-top: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.16));
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -271,7 +271,7 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
   margin: 0;
   padding: 8px;
   border-radius: 6px;
-  background: var(--dsw-surface-tertiary, rgba(0, 0, 0, 0.08));
+  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.08));
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   white-space: pre-wrap;
@@ -291,11 +291,11 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
 .agy-card .agy-muted { font-size: 12px; color: var(--dsw-alias-label-secondary); }
 .agy-pre-question-content { white-space: pre-wrap; word-break: break-all; }
 .agy-panel {
-  border: 1px solid var(--dsw-border, rgba(128, 128, 128, 0.22));
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.22));
   border-radius: 10px;
   padding: 12px;
   margin: 8px 0;
-  background: var(--dsw-surface-secondary, rgba(128, 128, 128, 0.05));
+  background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.05));
   display: flex;
   flex-direction: column;
   gap: 10px;

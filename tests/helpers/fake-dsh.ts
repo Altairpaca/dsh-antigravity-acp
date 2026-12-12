@@ -212,7 +212,7 @@ export interface FakeLlm {
 }
 
 export interface FakeToolsRegistry {
-  definitions(): any[]
+  getAll(): any[]
   register(definition: any): () => void
   get(name: string): any
 }
@@ -325,7 +325,7 @@ export function createFakeContext(options: {
 
   const registeredTools = new Map<string, any>()
   const tools: FakeToolsRegistry = {
-    definitions() {
+    getAll() {
       return [...registeredTools.values()]
     },
     register(definition: any) {

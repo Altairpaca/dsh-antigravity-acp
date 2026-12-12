@@ -9,19 +9,13 @@ import type {
 } from '../shared/types.ts'
 
 type TimelineRecord = { readonly turn: number; readonly step: number }
-type ObservedToolActivity = { name: string; title: string; status: 'pending' | 'running' | 'settled'; time: number }
-type TimelineNode = ChatConversationViewNode & {
-  readonly beforeAssistantBlock?: number
-  readonly observedToolActivity?: ObservedToolActivity
-}
+type TimelineNode = ChatConversationViewNode
 
 function timelineDefinition<T extends TimelineRecord>(
   kind: string,
   type: string,
   identity: (record: T) => string | undefined,
   fold: (previous: T, next: T) => T = (previous, next) => ({ ...previous, ...next }),
-  beforeAssistantBlock?: (record: T) => number | undefined,
-  toolActivity?: (record: T, location: ChatConversationViewNode['location'], time: number) => ObservedToolActivity,
 ): ConversationNodeDefinitionInput {
   return {
     kind,
@@ -42,9 +36,6 @@ function timelineDefinition<T extends TimelineRecord>(
     buildViewNode(context): TimelineNode | null {
       if (!context.start || context.state === undefined) return null
       const location = context.start.location
-      const record = context.state as T
-      const index = location.kind === 'step' && location.turn.turn === record.turn && location.step.step === record.step
-        ? beforeAssistantBlock?.(record) : undefined
       return {
         key: context.key,
         id: context.id,
@@ -53,8 +44,6 @@ function timelineDefinition<T extends TimelineRecord>(
         anchorSeq: context.start.event.seq,
         location,
         visibility: 'visible',
-        ...(index === undefined ? {} : { beforeAssistantBlock: index }),
-        ...(toolActivity === undefined ? {} : { observedToolActivity: toolActivity(record, location, context.start.event.time) }),
         data: context.state,
       }
     },
@@ -71,16 +60,7 @@ export const timelineDefinitions = [
     // New snapshots represent the entire ACP record. An explicitly replaced
     // collection may now be empty, so do not resurrect stale diff/output.
     (previous, next) => next.beforeBlock === undefined ? { ...previous, ...next } : next,
-    record => typeof record.beforeBlock === 'number' && Number.isSafeInteger(record.beforeBlock) && record.beforeBlock >= 0
-      ? record.beforeBlock : undefined,
-    (record, location, time) => {
-      const closed = (location.kind === 'step' && location.step.status === 'closed')
-        || ((location.kind === 'step' || location.kind === 'turn') && location.turn.status === 'closed')
-      const toolName = record.toolName ?? record.kind ?? ''
-      const name = toolName === 'run_command' ? 'bash' : toolName === 'search' ? 'grep' : toolName
-      return { name, title: typeof record.title === 'string' ? record.title : name, time,
-        status: closed ? 'settled' : record.status === 'in_progress' ? 'running' : record.status === 'pending' ? 'pending' : 'settled' }
-    }),
+    ),
   timelineDefinition<AntigravitySubagentRecord>('antigravity/subagent', PLUGIN_RECORD_TYPES.subagent,
     record => nonempty(record.runId)),
   timelineDefinition<AntigravityCommandRecord>('antigravity/command', PLUGIN_RECORD_TYPES.command,

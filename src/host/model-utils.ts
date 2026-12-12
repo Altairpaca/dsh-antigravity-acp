@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { ReasoningEffortId, type LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
-import { MAX_SINGLE_IMAGE_BYTES, MAX_TURN_IMAGE_BYTES } from '../shared/constants.ts'
+import {
+  MAX_EMBEDDED_TEXT_BYTES,
+  MAX_SINGLE_IMAGE_BYTES,
+  MAX_SINGLE_IMAGE_DIMENSION,
+  MAX_TURN_IMAGE_BYTES,
+} from '../shared/constants.ts'
 import { createLlmError } from './errors.ts'
 
 export interface DshMessageLike {
@@ -15,6 +20,12 @@ export interface DshMessageLike {
 export interface DshContentBlockLike {
   readonly type: string
   readonly text?: string
+  /**
+   * DSH 0.3.0 moved image/file references from flat fields to one durable
+   * `attachment` object (`@deepseek-ai/dsh-attachment` `ImageAttachmentRef` /
+   * `FileAttachmentRef`). Flat fields stay tolerated for older logs.
+   */
+  readonly attachment?: AttachmentRefLike
   readonly attachmentId?: string
   readonly mimeType?: string
   readonly mediaType?: string
@@ -26,6 +37,41 @@ export interface DshContentBlockLike {
   readonly bytes?: number
   readonly offloaded?: boolean
   readonly summary?: string
+}
+
+/** One durable attachment reference, structurally compatible with DSH 0.3.0. */
+export interface AttachmentRefLike {
+  readonly attachmentId: string
+  readonly mediaType?: string
+  readonly mimeType?: string
+  readonly bytes?: number
+  readonly width?: number
+  readonly height?: number
+  readonly name?: string
+}
+
+/** What `readImageRequest` needs: the full durable image reference. */
+export interface ImageRefLike {
+  readonly attachmentId: string
+  readonly mediaType: string
+  readonly bytes: number
+  readonly width: number
+  readonly height: number
+}
+
+/** DSH 0.3.0 request-image target: hard encoded-byte cap plus a preferred target. */
+export interface ImageRequestTargetLike {
+  readonly width: number
+  readonly height: number
+  readonly maxImageBytes: number
+  readonly imageTargetBytes: number
+}
+
+/** What `readFileStream` needs: the durable file reference. */
+export interface FileRefLike {
+  readonly attachmentId: string
+  readonly name?: string
+  readonly bytes?: number
 }
 
 export interface AcpConfigOptionEntry {
@@ -60,14 +106,19 @@ export interface AcpPromptBlock {
 
 export interface AttachmentsServiceLike {
   readImageRequest?(
-    attachmentId: string,
-    target: { width?: number; height?: number; maxBytes: number },
+    ref: ImageRefLike,
+    target: ImageRequestTargetLike,
     signal?: AbortSignal,
-  ): Promise<{ data: Uint8Array | Buffer | string; mimeType?: string }>
+  ): Promise<{ data: Uint8Array | Buffer | string; mediaType?: string; mimeType?: string }>
   readImage?(
-    attachmentId: string,
+    ref: ImageRefLike,
     signal?: AbortSignal,
-  ): Promise<{ data: Uint8Array | Buffer | string; mimeType?: string }>
+  ): Promise<{ data: Uint8Array | Buffer | string; mediaType?: string; mimeType?: string }>
+  /**
+   * DSH 0.3.0's only text/file read path: `readText` is gone and a durable file
+   * reference is streamed instead.
+   */
+  readFileStream?(ref: FileRefLike, signal?: AbortSignal): AsyncIterable<Uint8Array>
   readText?(attachmentId: string, signal?: AbortSignal): Promise<{ text: string; mimeType?: string; filename?: string }>
 }
 
@@ -203,11 +254,75 @@ export function messageBlocks(message: DshMessageLike): readonly DshContentBlock
   return Array.isArray(message.content) ? message.content : []
 }
 
+/**
+ * Resolve one durable image reference from either the 0.3.0 `attachment`
+ * object or the older flat fields. Returns undefined when the block cannot
+ * provide a complete reference, so callers fall back to the raw read path.
+ */
+export function imageRefOf(block: DshContentBlockLike): ImageRefLike | undefined {
+  const ref = block.attachment
+  const attachmentId = ref?.attachmentId ?? block.attachmentId
+  if (!attachmentId) return undefined
+  const mediaType = ref?.mediaType ?? ref?.mimeType ?? block.mediaType ?? block.mimeType
+  const bytes = ref?.bytes ?? block.bytes
+  const width = ref?.width ?? block.width
+  const height = ref?.height ?? block.height
+  if (
+    typeof mediaType !== 'string'
+    || typeof bytes !== 'number'
+    || typeof width !== 'number'
+    || typeof height !== 'number'
+  ) {
+    return undefined
+  }
+  return { attachmentId, mediaType, bytes, width, height }
+}
+
+/** Resolve one durable file reference from either DSH block shape. */
+export function fileRefOf(block: DshContentBlockLike): FileRefLike | undefined {
+  const ref = block.attachment
+  const attachmentId = ref?.attachmentId ?? block.attachmentId
+  if (!attachmentId) return undefined
+  const name = ref?.name ?? block.filename
+  const bytes = ref?.bytes ?? block.bytes
+  return {
+    attachmentId,
+    ...(typeof name === 'string' ? { name } : {}),
+    ...(typeof bytes === 'number' ? { bytes } : {}),
+  }
+}
+
+/** Read one durable file reference as UTF-8 text, bounded by the embedded-context limit. */
+async function readFileText(
+  attachments: AttachmentsServiceLike,
+  ref: FileRefLike,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for await (const chunk of attachments.readFileStream!(ref, signal)) {
+    total += chunk.byteLength
+    if (total > MAX_EMBEDDED_TEXT_BYTES) {
+      throw createLlmError('Attached file exceeds the text embedding limit.', 'ACP_PROMPT_TOO_LARGE')
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString('utf8')
+}
+
 export function messageSignature(message: DshMessageLike): string {
   const canonical = messageBlocks(message).map(block => {
     if (block.type === 'text') return { type: 'text', text: block.text ?? '' }
-    if (block.type === 'image') return { type: 'image', attachmentId: block.attachmentId ?? '', offloaded: !!block.offloaded }
-    if (block.type === 'file') return { type: 'file', path: block.path ?? block.uri ?? '', attachmentId: block.attachmentId ?? '' }
+    if (block.type === 'image') {
+      return { type: 'image', attachmentId: imageRefOf(block)?.attachmentId ?? '', offloaded: !!block.offloaded }
+    }
+    if (block.type === 'file') {
+      return {
+        type: 'file',
+        path: block.path ?? block.uri ?? '',
+        attachmentId: fileRefOf(block)?.attachmentId ?? '',
+      }
+    }
     return { type: block.type }
   })
   return createHash('sha256')
@@ -292,7 +407,7 @@ export async function buildPromptBlocks(
   messages: readonly DshMessageLike[],
   options: {
     attachments?: AttachmentsServiceLike
-    imageTarget?: (block: DshContentBlockLike) => { width?: number; height?: number; maxBytes: number }
+    imageTarget?: (ref: ImageRefLike) => ImageRequestTargetLike
     supportsEmbeddedContext?: boolean
     signal?: AbortSignal
   } = {},
@@ -312,13 +427,22 @@ export async function buildPromptBlocks(
           blocks.push({ type: 'text', text: offloadedImageText(block) })
           continue
         }
-        if (!block.attachmentId || !options.attachments) {
+        const imageRef = imageRefOf(block)
+        const attachmentId = imageRef?.attachmentId ?? block.attachmentId
+        if (!attachmentId || !options.attachments) {
           throw createLlmError('Image attachment storage is unavailable.', 'ACP_ATTACHMENT_READ_FAILED')
         }
-        const target = options.imageTarget?.(block) ?? { maxBytes: MAX_SINGLE_IMAGE_BYTES }
-        const loaded = options.attachments.readImageRequest
-          ? await options.attachments.readImageRequest(block.attachmentId, target, options.signal)
-          : await options.attachments.readImage?.(block.attachmentId, options.signal)
+        const target = (imageRef && options.imageTarget?.(imageRef)) ?? {
+          width: imageRef?.width ?? MAX_SINGLE_IMAGE_DIMENSION,
+          height: imageRef?.height ?? MAX_SINGLE_IMAGE_DIMENSION,
+          maxImageBytes: MAX_SINGLE_IMAGE_BYTES,
+          imageTargetBytes: MAX_SINGLE_IMAGE_BYTES,
+        }
+        const loaded = options.attachments.readImageRequest && imageRef
+          ? await options.attachments.readImageRequest(imageRef, target, options.signal)
+          : imageRef
+            ? await options.attachments.readImage?.(imageRef, options.signal)
+            : undefined
         if (!loaded) {
           throw createLlmError('Could not read attached image from DSH storage.', 'ACP_ATTACHMENT_READ_FAILED')
         }
@@ -335,7 +459,7 @@ export async function buildPromptBlocks(
         blocks.push({
           type: 'image',
           data: rawBytes.toString('base64'),
-          mimeType: loaded.mimeType ?? block.mimeType ?? block.mediaType ?? 'image/png',
+          mimeType: loaded.mediaType ?? loaded.mimeType ?? block.mediaType ?? block.mimeType ?? 'image/png',
         })
         continue
       }
@@ -346,8 +470,11 @@ export async function buildPromptBlocks(
         if (!uri && block.path) {
           uri = pathToFileURL(block.path).href
         }
-        if (block.attachmentId && options.attachments?.readText) {
-          const loaded = await options.attachments.readText(block.attachmentId, options.signal)
+        const fileRef = fileRefOf(block)
+        if (fileRef && options.attachments?.readFileStream) {
+          textContent = await readFileText(options.attachments, fileRef, options.signal)
+        } else if (fileRef && options.attachments?.readText) {
+          const loaded = await options.attachments.readText(fileRef.attachmentId, options.signal)
           textContent = loaded?.text
         } else if (block.path) {
           try {
@@ -365,10 +492,10 @@ export async function buildPromptBlocks(
               text: textContent,
             },
           })
-        } else if (block.path || block.filename) {
+        } else if (block.path || block.filename || block.attachment?.name) {
           blocks.push({
             type: 'text',
-            text: `[Attached file: ${block.path ?? block.filename}]`,
+            text: `[Attached file: ${block.path ?? block.filename ?? block.attachment?.name}]`,
           })
         }
       }

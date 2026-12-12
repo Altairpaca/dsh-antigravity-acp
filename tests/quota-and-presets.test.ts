@@ -439,7 +439,7 @@ describe('Preset adaptation (cordis / ptc / standard / minimal)', () => {
     const minimalAgent = new FakeAgent('sess-minimal')
 
     const toolsService = {
-      definitions: (scope?: unknown) => scope === cordisAgent ? [...globalTools, ...cordisTools] : globalTools,
+      getAll: (scope?: unknown) => scope === cordisAgent ? [...globalTools, ...cordisTools] : globalTools,
       get: (name: string, scope?: unknown) =>
         (scope === cordisAgent ? [...globalTools, ...cordisTools] : globalTools).find(d => d.name === name),
     }

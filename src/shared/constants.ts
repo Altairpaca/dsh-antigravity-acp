@@ -38,6 +38,14 @@ export const USAGE_AUTO_RETRY_MS = 30_000
 export const DEFAULT_MAX_PROMPT_BYTES = 180_000
 export const MAX_SINGLE_IMAGE_BYTES = 5 * 1024 * 1024
 export const MAX_TURN_IMAGE_BYTES = 20 * 1024 * 1024
+/**
+ * Fallback maximum request dimension when a block carries no usable width or
+ * height (0.3.0 `ImageRequestTarget` requires both). Intrinsic dimensions are
+ * used whenever the durable attachment reference has them.
+ */
+export const MAX_SINGLE_IMAGE_DIMENSION = 4096
+/** Largest attached file this plugin embeds as ACP text context. */
+export const MAX_EMBEDDED_TEXT_BYTES = 1024 * 1024
 
 /** Native agy commands known to execute silently without emitting agent_message_chunk. */
 export const SILENT_NATIVE_COMMANDS = new Set<string>(['compact'])

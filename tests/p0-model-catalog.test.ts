@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { ModelController } from '@deepseek-ai/dsh-api-settings-controller'
 import { LlmAdapter, LlmRuntime, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { SubprocessRuntimeLike } from '../src/host/acp-process.ts'
@@ -112,31 +111,16 @@ function harnessRuntime(adapter: LlmAdapter): LlmRuntime {
   return llm
 }
 
-// Prefer the installed Web controller's real buildModelCatalog path. External CI can use
-// the same per-provider isolation loop with the real (declared) DSH LlmRuntime validator.
+// DSH 0.3.0 moved the browser model catalog behind the `models` Remote
+// namespace (`ModelController.catalog`); this drives the real declared builder
+// against the real LlmRuntime validator.
 async function browserCatalog(llm: LlmRuntime) {
-  const req = createRequire(process.env.DSH_INSTALL_DIR ? `${process.env.DSH_INSTALL_DIR}/package.json` : import.meta.url)
-  let entry: string | undefined
-  try { entry = req.resolve('@deepseek-ai/dsh-api-session-controller') } catch { /* optional installed DSH Web runtime */ }
-  if (entry) {
-    const { SessionController } = await import(pathToFileURL(entry).href)
-    return SessionController.prototype.modelCatalog.call({ ctx: {
-      llm,
-      agentDefaultModel: { currentSelection: () => ({ provider: 'other', model: 'unrelated' }) },
-    } })
-  }
-  const groups = []
-  const failures = []
-  for (const provider of llm.listProviders()) {
-    try {
-      const models = await llm.listModels(provider.id)
-      const resolved = await Promise.all(models.map(model => llm.resolveModelInfo(provider.id, model.id)))
-      if (resolved.length) groups.push({ id: provider.id, models: resolved })
-    } catch (error) {
-      failures.push({ id: provider.id, message: String(error) })
-    }
-  }
-  return { groups, failures }
+  const ctx = new Context().extend({
+    llm,
+    agentDefaultModel: { currentSelection: () => ({ provider: 'other', model: 'unrelated' }) },
+  })
+  const catalog = await new ModelController(ctx as never).catalog()
+  return { groups: catalog.groups, failures: catalog.failures }
 }
 
 const errorCode = (code: string) => (error: unknown): boolean =>

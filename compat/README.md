@@ -1,5 +1,11 @@
 # DSH Web Chat compatibility build (0.2.2-rc.5 only)
 
+> **Retired in 0.6.0.** DSH 0.3.0 removed the per-block assistant-placement hook
+> this patch targeted and rewrote the Chat node contracts around it, so the patch
+> no longer applies to a supported DSH release. It is kept only as a record of the
+> 0.2.x timeline integration; the plugin no longer ships it, references it from the
+> README, or expects it to be installed.
+
 `native-chat.patch` adds browser-only assistant block placement to the matching `@deepseek-ai/dsh-client-ui-chat` package. The ACP plugin annotates tool rows with their observed block boundaries and uses native tool renderers where the receipt matches their input. Without the patch it keeps the ordinary tool rows, with no duplicate activity view. The patch does not change ACP execution, create DSH tool events, or change session persistence.
 
 ## Build an isolated artifact

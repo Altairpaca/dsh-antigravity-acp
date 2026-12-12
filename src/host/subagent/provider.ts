@@ -5,8 +5,6 @@ import type { EffectivePermission } from '../../shared/types.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
   assertUsableCwd,
-  type ContinuableCreateRequest,
-  type ContinuableCreateSpec,
   type ResolvedSubagentStartRequest,
   type SubagentCapabilities,
   type SubagentProvider,
@@ -206,6 +204,8 @@ export class AntigravityContinuableSubagentProvider implements SubagentProvider 
     depthLimit: true,
   }
   readonly inheritsParentContext = false
+  /** DSH 0.3.0 replaces `prepareContinuable()` with this declaration. */
+  readonly continuable = true
   readonly agentRouteDefaults: Readonly<{ provider: string; model: string }>
 
   constructor(options: AntigravitySubagentProviderOptions) {
@@ -216,11 +216,6 @@ export class AntigravityContinuableSubagentProvider implements SubagentProvider 
     })
   }
 
-  async prepareContinuable(_request: ContinuableCreateRequest): Promise<ContinuableCreateSpec> {
-    // No inherited parent messages: child gets a clean Antigravity-bound Session
-    // with agentRouteDefaults routing straight to `antigravity/<defaultModel>`.
-    return { seed: [] }
-  }
 }
 
 export interface SubagentRegistryLike {

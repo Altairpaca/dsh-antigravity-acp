@@ -16,7 +16,13 @@ function teamMessage(id: string, withImage = false) {
     content: [
       { type: 'text', text: 'Agent lead sent a message: ' },
       { type: 'text', text: `Please verify ${id}.` },
-      ...(withImage ? [{ type: 'image', attachmentId: 'attachment' }] : []),
+      // DSH 0.3.0 image blocks carry one durable attachment reference.
+      ...(withImage
+        ? [{
+            type: 'image',
+            attachment: { attachmentId: 'attachment', mediaType: 'image/png', bytes: 1, width: 1, height: 1 },
+          }]
+        : []),
     ],
   }
 }

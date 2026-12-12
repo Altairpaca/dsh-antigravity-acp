@@ -65,8 +65,10 @@ describe('P3: Bidirectional subagent architecture (DSH -> Antigravity & Antigrav
       // 2) Verify continuable provider contract for DSH SubagentManager tree UI
       assert.deepEqual(secondary.agentRouteDefaults, { provider: PROVIDER_ID, model: 'gemini-3-pro' })
       assert.equal(secondary.capabilities.agentOptions, true)
-      const contSpec = await secondary.prepareContinuable({} as any)
-      assert.deepEqual(contSpec.seed, [])
+      // DSH 0.3.0: providers declare `continuable` and the manager creates the
+      // child (no prepareContinuable()/seed contract any more).
+      assert.equal((secondary as { continuable?: true }).continuable, true)
+      assert.equal(secondary.inheritsParentContext, false)
     } finally {
       dispose()
     }

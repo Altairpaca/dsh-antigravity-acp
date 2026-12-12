@@ -4,6 +4,22 @@ All notable changes to `@altairpaca/dsh-antigravity` are documented in this file
 
 This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 
+## 0.6.0 (2026-12-12)
+
+### Changed
+- **DSH 0.3.0 support.** The plugin now targets DSH `0.3.0-rc.1` and the `0.3.x` line (Node.js `>=24.22.3` or `26.13.1+`); DSH `0.2.x` is no longer supported. Every DSH runtime package (`@deepseek-ai/dsh-*`, Cordis `~4.2.0`) is a peer dependency, so one copy is resolved from the Host installation instead of a plugin-local duplicate.
+- **Session and plugin records.** DSH 0.3.0 moved the `Session` class and `appendPluginRecord`/`pluginRecordOf` into `@deepseek-ai/dsh-session-store` and split Session data into `@deepseek-ai/dsh-session-data`; the plugin follows that layout and never raw-appends a `plugin:` record into a durable log (0.3.0 drops the `ignorable` marker there, which would corrupt the Session on reopen).
+- **Model catalogue and model-change announcements** follow the 0.3.0 adapter registration contract (`replace()` + `llm/models-updated`), and the subagent provider declares `continuable` instead of implementing the removed `prepareContinuable()`.
+- **MCP gateway** lists tools with `ctx.tools.getAll()` (0.3.0 removed `definitions()`), passes parsed call arguments, and keeps the same read-only defaults and write approval gate.
+- **Attachments** use the 0.3.0 durable references (`ImageAttachmentRef`/`FileAttachmentRef`), `readImageRequest` with `maxImageBytes`/`imageTargetBytes`, and `readFileStream` instead of the removed `readText`/`readImage(id)`.
+- **Model-family guard** reads `session/event` as `(session, event)` again, so its silent restore-on-switch path runs instead of only failing at the next step.
+- **Settings routes** treat an unreadable turn boundary (`SESSION_STATE_UNREGISTERED`) as "not blank" instead of returning 500.
+- Theme variables in the plugin UI now use the 0.3.0 `--dsw-alias-*` design tokens.
+
+### Removed
+- **0.2.2-rc.5 Chat compatibility build** (`compat/`). DSH 0.3.0 removes the per-block placement hook the patch targeted, so the patch is no longer built, shipped, or referenced. ACP tool rows now render as their own rows in the surrounding step.
+- Dead view-node fields (`beforeAssistantBlock`, `observedToolActivity`) that only the retired patch consumed.
+
 ## 0.5.0 (2026-12-12)
 
 ### Added

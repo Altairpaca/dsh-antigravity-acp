@@ -49,7 +49,7 @@ function createSampleTools(executed: Array<{ name: string; args: Record<string, 
   ]
 
   return {
-    definitions: () => defs,
+    getAll: () => defs,
     get: (name: string) => defs.find(d => d.name === name),
   }
 }
@@ -453,7 +453,7 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
         return () => {}
       },
       inject(keys: string[], callback: (scoped: typeof fullCtx) => void) {
-        assert.deepEqual(keys, ['webServer', 'connection'])
+        assert.deepEqual(keys, ['webServer', 'connection', 'connection.authentication'])
         callback(fullCtx)
       },
     }

@@ -1,13 +1,13 @@
 # `@altairpaca/dsh-antigravity`
 
-Independent Antigravity ACP integration for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), targeting `agy acp 1.5.25+` and DSH `0.2.2-rc.5+`.
+Independent Antigravity ACP integration for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), targeting `agy acp 1.5.25+` and DSH `0.3.0+` (the 0.3.x line).
 
 > **Independent Evolution & Attribution**
 > This repository evolves independently from [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT). Original MIT copyright notices are preserved in [LICENSE](./LICENSE).
 
 ## Install
 
-Requirements: DSH `0.2.2-rc.5+`, Node.js `>=22.19`, and the official Antigravity CLI (`agy`, `1.5.25+` recommended). The CLI can be installed/updated and signed in from the plugin's settings (see below), or you can install and sign in yourself first.
+Requirements: DSH `0.3.0-rc.1+` (0.3.x), Node.js `>=24.22.3` (or `26.13.1+`), and the official Antigravity CLI (`agy`, `1.5.25+` recommended). DSH 0.2.x is no longer supported; use plugin 0.5.0 for that line. The CLI can be installed/updated and signed in from the plugin's settings (see below), or you can install and sign in yourself first.
 
 ```sh
 # DSH Web
@@ -89,7 +89,7 @@ The Team bridge uses loopback HTTP directly if the official `agy acp` advertises
 ## Key Features
 
 - **Native-style tool timeline**: Chat shows compact ACP tool rows in first-observed order. Progress and results update the same row. Expand it to see reported commands, code, MCP input/output, or file diffs. DSH does not rerun these tools.
-- **Inline agent loop**: With the matching [DSH Chat compatibility build](compat/README.md), the main conversation interleaves reasoning, messages, and ACP tool calls. Reasoning within one interval shares a native disclosure, and known tools use the native DSH tool renderer. Without that Chat build, or for older records without block coordinates, tool rows keep their ordinary positions; no separate activity view is shown.
+- **Inline agent loop**: The main conversation interleaves reasoning, messages, and ACP tool rows in observed order. Progress and results update the same row without a second activity view. DSH 0.3.0 removed the per-block placement hook the 0.2.x compatibility build patched, so a tool row that lands mid-reply is shown as its own row in the surrounding step instead of inside the assistant block.
 - **Provider-true context meter**: In Antigravity conversations the composer's context meter reports the occupancy AGY itself reports, clamped to AGY's window, instead of DSH's own estimate. Its parts — conversation, tools, system prompt, and AGY's built-in context — always add up to that total, and DSH's native meter yields to it for these conversations only.
 - **Native step list**: AGY's `update_steps` tool calls and ACP plan updates drive DSH's native steps/todo list directly. No second plan card is drawn in the transcript, so a plan is never rendered twice.
 - **Live quota and model catalogue**: Entering or switching an Antigravity conversation, switching models, and finishing a turn refresh the Host's cached catalogue and quota. The sidebar quota card re-reads that cache every few seconds (hidden tabs are skipped) instead of waiting for a page reload.

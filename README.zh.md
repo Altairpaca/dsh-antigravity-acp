@@ -1,13 +1,13 @@
 # `@altairpaca/dsh-antigravity`
 
-面向 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的独立演进 Antigravity ACP 插件，目标环境为 `agy acp 1.5.25+` 与 DSH `0.2.2-rc.5+`。
+面向 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的独立演进 Antigravity ACP 插件，目标环境为 `agy acp 1.5.25+` 与 DSH `0.3.0+`（0.3.x 线）。
 
 > **独立演进与版权声明**
 > 本仓库基于 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT 协议）的设计基线重构并独立演进，原上游 MIT 版权声明完整保留于 [LICENSE](./LICENSE)。
 
 ## 安装
 
-环境要求：DSH `0.2.2-rc.5+`、Node.js `>=22.19`、官方 Antigravity CLI（`agy`，建议 `1.5.25+`）。CLI 可以从插件设置里安装/更新并登录（见下节），也可以自行预先安装并登录。
+环境要求：DSH `0.3.0-rc.1+`（0.3.x）、Node.js `>=24.22.3`（或 `26.13.1+`）、官方 Antigravity CLI（`agy`，建议 `1.5.25+`）。不再支持 DSH 0.2.x；该线请使用插件 0.5.0。CLI 可以从插件设置里安装/更新并登录（见下节），也可以自行预先安装并登录。
 
 ```sh
 # DSH Web
@@ -89,7 +89,7 @@ DSH 接受派工后，`subagent` 即返回队友名称，不等待最终答案�
 ## 核心特性
 
 - **原生风格的工具时间线**：聊天中按工具首次出现的顺序显示精简工具行，更新与结果留在原行。展开可看命令、代码、MCP 输入输出和可用的文件差异；仅展示 ACP 实际返回的信息，不由 DSH 重跑。
-- **主聊天执行顺序**：搭配对应的 [DSH Chat 兼容构建](compat/README.md)，AGY 思考、正文和工具调用按 ACP 顺序显示在主聊天里。同一工具间隔的思考共用原生折叠框，可映射的工具使用原生 DSH 行。没有兼容构建或旧记录缺少块坐标时，工具保留普通独立行；不再另设执行过程入口。
+- **主聊天执行顺序**：AGY 思考、正文与 ACP 工具行按观测顺序显示在主聊天里，同一行原地更新进度与结果，不另设执行过程入口。DSH 0.3.0 移除了 0.2.x 兼容补丁所依赖的「块内定位」钩子，因此落在回复中途的工具行会作为该步骤内的独立行显示，而不再嵌进 assistant 块。
 - **以 AGY 为准的上下文表盘**：Antigravity 对话里，输入框旁的上下文表盘报的是 AGY 自己上报的窗口占用（钳制在 AGY 的窗口内），不再是 DSH 侧的估算；分项（对话、工具、系统提示、AGY 内置上下文）之和恒等于该总量，并且只在这些对话里取代 DSH 原生表盘。
 - **原生分步列表**：AGY 的 `update_steps` 工具调用与 ACP plan 更新直接驱动 DSH 原生分步／todo 列表；对话里不再额外画一张 plan 卡，同一份计划不会出现两次。
 - **额度与模型目录实时对齐**：进入或切换 Antigravity 对话、切换模型、以及一轮结束时都会刷新宿主缓存的模型目录与额度；侧边栏额度卡每隔几秒重读宿主缓存（隐藏标签页跳过），不必刷新页面。

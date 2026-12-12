@@ -1,5 +1,6 @@
 import type { ContentBlock, FinishReason, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord, Session, type PluginRecordMap, type PluginRecordType } from '@deepseek-ai/dsh-session'
+import type { PluginRecordMap, PluginRecordType } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, Session } from '@deepseek-ai/dsh-session-store'
 import type { AcpMode } from '../shared/constants.ts'
 import { PLUGIN_RECORD_TYPES } from '../shared/constants.ts'
 import type {
@@ -33,7 +34,17 @@ export function emitPluginRecord<K extends Extract<keyof PluginRecordMap, Plugin
     appendPluginRecord(session, type, data)
     return
   }
-  session.append?.(type, data, { ignorable: true })
+  // Never raw-append this into a durable Session from another module copy: DSH
+  // 0.3.0 drops the `ignorable` marker on that path (`snapshotAppend` only reads
+  // surface options), and an unknown required event makes the Session
+  // unresumable. A durable Session is recognizable by its detached header.
+  // Only structural test doubles get here, and they may collect the record.
+  if ('header' in (session as object)) return
+  try {
+    session.append?.(type, data, { ignorable: true })
+  } catch {
+    // Unknown record type on a real log rejects before committing.
+  }
 }
 
 /**
@@ -70,11 +81,16 @@ export function emitTodoWrite(
 ): void {
   if (!session) return
   const todos = todoListFromPlan(entries)
-  if (session instanceof Session) {
-    ;(session as unknown as { append(type: string, data: unknown): void }).append('todo/write', { todos })
-    return
+  try {
+    if (session instanceof Session) {
+      ;(session as unknown as { append(type: string, data: unknown): void }).append('todo/write', { todos })
+      return
+    }
+    session.append?.('todo/write', { todos })
+  } catch {
+    // `todo/write` is a native event, not plugin state: a failed write must not
+    // take the ACP turn down with it.
   }
-  session.append?.('todo/write', { todos })
 }
 
 /**

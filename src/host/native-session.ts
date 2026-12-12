@@ -1,5 +1,6 @@
 import type { StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
+import { Session } from '@deepseek-ai/dsh-session-store'
 import {
   DEFAULT_CONTEXT_WINDOW,
   PLUGIN_RECORD_TYPES,

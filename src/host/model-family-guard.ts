@@ -49,7 +49,8 @@ export function installModelFamilyGuard(ctx: GuardContextLike): () => void {
     }
 
     agent.ctx.effect(() => {
-      const offEvent = agent.ctx.on('session/event', (event: { type: string; data?: any }) => {
+      // DSH 0.3.0 dispatches `session/event` as (session, event).
+      const offEvent = agent.ctx.on('session/event', (_session: unknown, event: { type: string; data?: any }) => {
         if (event.type === 'model/selection' && event.data?.provider && event.data?.model) {
           const locked = lockedFamily.get(agent.id)
           const nextFamily = familyOf(event.data.provider)

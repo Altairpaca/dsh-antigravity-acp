@@ -93,8 +93,22 @@ function findAgySession(ctx: Context, id: SessionId): { agent: Agent; blank: boo
   if (!agent || agent.id !== id || agent.model.current()?.provider !== PROVIDER_ID) {
     throw new HttpError(404, 'AGY_SESSION_UNAVAILABLE')
   }
-  const { openTurnStartSeq, lastTurn } = ctx.agents.turnBoundaryOf(agent.session)
-  return { agent, blank: openTurnStartSeq === null && lastTurn === 0 }
+  return { agent, blank: isBlankSession(ctx, agent) }
+}
+
+/**
+ * DSH 0.3.0 reads the turn boundary from a registered Session state, which can
+ * report SESSION_STATE_UNREGISTERED for a Session created after the Store
+ * unloaded. An unreadable boundary is treated as NOT blank, so a route that
+ * requires a draft still refuses instead of silently guessing.
+ */
+function isBlankSession(ctx: Context, agent: Agent): boolean {
+  try {
+    const { openTurnStartSeq, lastTurn } = ctx.agents.turnBoundaryOf(agent.session)
+    return openTurnStartSeq === null && lastTurn === 0
+  } catch {
+    return false
+  }
 }
 
 /** Mount owner-only routes using the running DSH Connection's authentication and Host/Origin checks. */
@@ -219,14 +233,13 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
       const sessionId = readSessionId(url.searchParams.get('sessionId'))
       const agent = params.ctx.agents.get(sessionId)
       if (!agent) throw new HttpError(404, 'AGY_SESSION_UNAVAILABLE')
-      const { openTurnStartSeq, lastTurn } = params.ctx.agents.turnBoundaryOf(agent.session)
       const current = agent.model.current()
       return {
         sessionId,
         provider: current?.provider ?? null,
         model: current?.model ?? null,
         reasoningEffort: current?.reasoningEffort ?? null,
-        blank: openTurnStartSeq === null && lastTurn === 0,
+        blank: isBlankSession(params.ctx, agent),
         active: params.adapter.getActiveSession(sessionId) !== undefined,
       }
     } })

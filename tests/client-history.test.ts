@@ -71,7 +71,6 @@ test('DSH Chat publishes both turns across live AGY tool updates and complete re
   const running = live.nodes()[1]!
   assert.equal(running.anchorSeq, 7)
   assert.equal(running.location.kind, 'step')
-  assert.equal((running as ChatConversationViewNode & { beforeAssistantBlock?: number }).beforeAssistantBlock, 1)
   assert.equal((running.data as { status: string }).status, 'in_progress')
   for (const event of [toolEnd, assistant, ...afterTool]) {
     live.assembler.append(event)

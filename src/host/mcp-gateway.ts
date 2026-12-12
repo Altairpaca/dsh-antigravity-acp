@@ -144,7 +144,8 @@ export interface DshToolDefinitionLike {
 }
 
 export interface DshToolsServiceLike {
-  definitions?(scope?: unknown): readonly DshToolDefinitionLike[]
+  /** DSH 0.3.0 removed `definitions()`; `getAll(scope)` is the listing call. */
+  getAll?(scope?: unknown): readonly DshToolDefinitionLike[]
   get?(name: string, scope?: unknown): DshToolDefinitionLike | undefined
 }
 
@@ -310,7 +311,7 @@ export class McpGatewayRegistry {
     sessionId?: string
     agent?: unknown
   }): { tools: McpGatewayToolInfo[]; selection: McpGatewaySelection } {
-    const definitions = params.toolsService?.definitions?.(params.agent) ?? []
+    const definitions = params.toolsService?.getAll?.(params.agent) ?? []
     const override = params.sessionId ? this.sessionSelections.get(params.sessionId) : undefined
     const allowedPlugins = new Set(params.allowedPlugins)
     const effectivePlugins = override?.enabledPlugins.filter(plugin => allowedPlugins.has(plugin)) ?? params.allowedPlugins
@@ -437,7 +438,7 @@ export async function openMcpGateway(options: OpenMcpGatewayOptions): Promise<Se
   const toolDefMap = new Map<string, { def: DshToolDefinitionLike; info: McpGatewayToolInfo }>()
   for (const info of activeInfos) {
     const def = toolsService.get?.(info.name, options.agent)
-      ?? toolsService.definitions?.(options.agent)?.find(d => d.name === info.name)
+      ?? toolsService.getAll?.(options.agent)?.find(d => d.name === info.name)
     if (def) {
       toolDefMap.set(info.name, { def, info })
     }
@@ -528,7 +529,8 @@ export async function openMcpGateway(options: OpenMcpGatewayOptions): Promise<Se
       const output = await entry.def.execute(args, {
         callId: `mcp_${randomBytes(6).toString('hex')}`,
         name: toolName,
-        arguments: JSON.stringify(args),
+        // DSH 0.3.0 documents `arguments` as the parsed, JSON-serializable value.
+        arguments: args,
         agent: options.agent,
         signal: activePromptSignal ?? new AbortController().signal,
       })

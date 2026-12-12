@@ -32,7 +32,7 @@ test('settings routes require an admitted owner, verify real AGY drafts, and pre
         if (!req.headers.cookie) return { rejection: 401 }
         return { peer: { principal: { kind: owner ? 'owner' : 'guest' } } }
       } }
-      if (service === 'tools') return { definitions: () => [{ name: 'memory_search' }, { name: 'memory_save' }] }
+      if (service === 'tools') return { getAll: () => [{ name: 'memory_search' }, { name: 'memory_save' }] }
     },
   }
   const dispose = registerPluginHttpRoutes({
@@ -135,7 +135,7 @@ test('a previously saved MCP selection cannot outlive the active profile write a
   })
   const snapshot = gateway.listAvailableTools({
     sessionId: 'draft', allowedPlugins: ['dsh-memory'], allowWriteTools: false,
-    toolsService: { definitions: () => [{ name: 'memory_save' }, { name: 'finance_status' }] },
+    toolsService: { getAll: () => [{ name: 'memory_save' }, { name: 'finance_status' }] },
   })
   assert.deepEqual(snapshot.selection, { enabledTools: [], enabledPlugins: ['dsh-memory'], allowWriteTools: false })
   assert.equal(snapshot.tools.some(tool => tool.name === 'finance_status'), false)

@@ -172,7 +172,9 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     })
     const cliManager = cli
 
-    ctx.inject(['webServer', 'connection'], routeCtx => {
+    // `connection.admit()` re-reads `connection.authentication` through Cordis
+    // service tracking, so the reading context must inject it too (0.3.0).
+    ctx.inject(['webServer', 'connection', 'connection.authentication'], routeCtx => {
       routeCtx.effect(() => registerPluginHttpRoutes({
         ctx: routeCtx, config, adapter, gatewayRegistry, cli: cliManager,
         onCatalogRefreshed: () => registration.replace([PROVIDER_ID]),

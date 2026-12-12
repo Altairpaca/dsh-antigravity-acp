@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { pluginRecordOf, Session } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, checkSessionLog, type SessionId } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { pluginRecordOf, Session } from '@deepseek-ai/dsh-session-store'
 import { MemoryBindingStore } from '../src/host/binding-store.ts'
 import { DEFAULT_CONFIG, snapshotConfig } from '../src/host/config.ts'
 import { EventMapper } from '../src/host/event-mapper.ts'
@@ -12,7 +14,11 @@ import { createFakeContext, createMockSubprocessRuntime, FakeAgent } from './hel
 describe('P1: Native timeline cards, real Session v4 plugin records, lossless mid-turn steer, and soft cancel', () => {
   it('writes ignorable plugin:antigravity/* records and todo/write on real DSH Session v4 while keeping reasoning pure', async () => {
     const runtime = createMockSubprocessRuntime()
-    const realSession = Session.create('sess-p1-v4' as never)
+    // DSH 0.3.0: a Session is constructed over Session data; a writable
+    // ArraySessionData gives the test a real log without persistence.
+    const sessionId = 'sess-p1-v4' as SessionId
+    const sessionLog = checkSessionLog(sessionId, buildSessionHeader(sessionId), [], 0, 'create')
+    const realSession = new Session(new ArraySessionData(sessionLog, {} as never), { mode: 'create' })
     // A reopened ACP process can begin at DSH's later turn/step, not its own 1:1.
     realSession.append('turn/start', { turn: 12 })
     realSession.append('step/start', { turn: 12, step: 3 })
