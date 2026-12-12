@@ -85,6 +85,34 @@ function teamToolName(name: string | undefined, server: string | undefined): str
   return TEAM_TOOLS.has(name) ? name : undefined
 }
 
+/**
+ * Normalise an ACP tool identifier the same way the Host does: the agent
+ * forwards raw wire names, so casing, `mcp__<server>__<tool>` prefixes and
+ * hyphen/space differences all describe one tool.
+ */
+function normalizedToolName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  return trimmed.toLowerCase().split(/__|\/|\./).filter(Boolean).at(-1)?.replace(/[\s-]+/g, '_')
+}
+
+/**
+ * agy announces its own step list through an ACP tool call named
+ * `update_steps` (wire title `Run update_steps`). The Host turns that call into
+ * a plan record + native `todo/write`, so a tool-call snapshot for it is either
+ * history from an older build or a payload that produced no plan. Rendering it
+ * as a tool row tells the user a tool ran when all that happened was a plan
+ * update, so the row is suppressed.
+ */
+function isUpdateStepsRecord(data: AntigravityToolCallRecord): boolean {
+  const names = ['update_steps', 'run_update_steps']
+  const name = normalizedToolName(data.toolName)
+  // The title only identifies the call when there is no programmatic name;
+  // a named tool keeps its identity even if its title mentions update_steps.
+  return name !== undefined ? names.includes(name) : names.includes(normalizedToolName(data.title) ?? '')
+}
+
 function describeTool(data: AntigravityToolCallRecord): Presentation {
   const name = nonBlank(data.toolName)?.trim()
   const declaredServer = nonBlank(data.mcpServer)?.trim()
@@ -118,6 +146,8 @@ function describeTool(data: AntigravityToolCallRecord): Presentation {
 
 /** Map only receipts the native view can render faithfully, not names of tools to execute. */
 export function nativeToolReceipt(data: AntigravityToolCallRecord): NativeToolReceipt | undefined {
+  // agy's step list is plan state, never an observable tool execution.
+  if (isUpdateStepsRecord(data)) return undefined
   if (data.status === 'pending' || data.outputTruncated || data.diff || data.locations?.length
     || (data.status === 'in_progress' && (data.output !== undefined || data.error !== undefined))) return undefined
   const { variant, name, server, source, shell } = describeTool(data)
@@ -233,6 +263,10 @@ export function ToolCallCard({ node, t: translate, closed, useDisclosure = useLo
       root.querySelector<HTMLElement>('button, [role="button"]')?.focus({ preventScroll: true })
     }
   }, [mapped])
+  // A step-list call is not an execution: the Host already folded it into the
+  // plan card and native todo list, so this row must not render at all. The
+  // guard sits after the hooks so hook order never depends on the payload.
+  if (isUpdateStepsRecord(data)) return null
   const active = inProgress && !unreported
   const stopped = data.status === 'cancelled'
   const output = typeof data.output === 'string' ? data.output : undefined

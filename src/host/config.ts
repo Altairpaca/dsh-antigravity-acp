@@ -60,6 +60,12 @@ export interface AntigravityConfig {
   subagentDefaultMode: 'one-shot' | 'continuable'
   teamMcpMode: TeamMcpMode
   enablePromptAppend: boolean
+  /**
+   * Log every agy → DSH question round trip (derived questions + options, the
+   * exact `content` returned over ACP, and any lossy mapping). Off by default:
+   * it is a diagnostic, not a behaviour switch.
+   */
+  debugElicitation: boolean
   enableMcpGateway: boolean
   mcpGatewayAllowWrite: boolean
   mcpGatewayAllowedPlugins: string[]
@@ -96,6 +102,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   subagentDefaultMode: 'one-shot',
   teamMcpMode: 'off',
   enablePromptAppend: true,
+  debugElicitation: false,
   enableMcpGateway: true,
   mcpGatewayAllowWrite: false,
   mcpGatewayAllowedPlugins: [
@@ -137,6 +144,7 @@ export const Config = z.object({
   subagentDefaultMode: z.union(['one-shot', 'continuable']).default(DEFAULT_CONFIG.subagentDefaultMode).volatile(),
   teamMcpMode: z.union([...TEAM_MCP_MODES]).default(DEFAULT_CONFIG.teamMcpMode).volatile(),
   enablePromptAppend: z.boolean().default(DEFAULT_CONFIG.enablePromptAppend).volatile(),
+  debugElicitation: z.boolean().default(DEFAULT_CONFIG.debugElicitation).volatile(),
   enableMcpGateway: z.boolean().default(DEFAULT_CONFIG.enableMcpGateway).volatile(),
   mcpGatewayAllowWrite: z.boolean().default(DEFAULT_CONFIG.mcpGatewayAllowWrite).volatile(),
   mcpGatewayAllowedPlugins: z.array(z.string()).default([...DEFAULT_CONFIG.mcpGatewayAllowedPlugins]).volatile(),
@@ -277,6 +285,7 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     subagentDefaultMode: config.subagentDefaultMode === 'continuable' ? 'continuable' : 'one-shot',
     teamMcpMode: config.teamMcpMode === 'read-only' || config.teamMcpMode === 'collaborate' ? config.teamMcpMode : 'off',
     enablePromptAppend: config.enablePromptAppend ?? DEFAULT_CONFIG.enablePromptAppend,
+    debugElicitation: config.debugElicitation ?? DEFAULT_CONFIG.debugElicitation,
     enableMcpGateway: config.enableMcpGateway ?? DEFAULT_CONFIG.enableMcpGateway,
     mcpGatewayAllowWrite: config.mcpGatewayAllowWrite ?? DEFAULT_CONFIG.mcpGatewayAllowWrite,
     mcpGatewayAllowedPlugins: [...(config.mcpGatewayAllowedPlugins ?? DEFAULT_CONFIG.mcpGatewayAllowedPlugins)],

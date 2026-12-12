@@ -17,7 +17,16 @@ import type { Translate } from './ui-copy.ts'
 export const QUOTA_PANEL_ID = 'antigravity-quota'
 
 /** How often an opened panel re-reads quota while it stays on screen. */
-const PANEL_REFRESH_MS = 60_000
+/**
+ * How often a visible quota surface re-reads the Host's CACHED status.
+ *
+ * This is a plain GET of `usage-status` (no `agy` subprocess), so it is cheap
+ * enough to run on a short interval and is what keeps the sidebar card aligned
+ * with the Host between page reloads. A *probe* (`usage-refresh`) stays on
+ * explicit actions, the Host's own activity triggers, and one settle-triggered
+ * refresh per finished turn.
+ */
+const QUOTA_STATUS_POLL_MS = 8_000
 
 interface QuotaLoader {
   readonly quota?: UsageQuotaStatus
@@ -37,7 +46,7 @@ interface QuotaLoader {
  * caller passes `active` and the effect owns both the initial load and the
  * interval.
  */
-function useQuota(active: boolean): QuotaLoader {
+function useQuota(active: boolean, settleTick = 0): QuotaLoader {
   const loaded = useResource(active ? 'usage-status' : undefined, decodeUsageQuota)
   const [refreshed, setRefreshed] = useState<UsageQuotaStatus>()
   const [refreshing, setRefreshing] = useState(false)
@@ -75,6 +84,38 @@ function useQuota(active: boolean): QuotaLoader {
       void refresh(true)
     }
   }, [active, authDenied, refreshing, loaded.data?.status])
+
+  // Re-read the Host cache while this surface is visible: the card used to show
+  // whatever it fetched at mount until the user reloaded the page.
+  const reread = useRef(loaded.retry)
+  reread.current = loaded.retry
+  useEffect(() => {
+    if (!active) return
+    // A hidden tab is not being read: skip the interval's read there and catch
+    // up the moment it becomes visible again.
+    const tick = () => { if (document.visibilityState !== 'hidden') reread.current() }
+    const timer = setInterval(tick, QUOTA_STATUS_POLL_MS)
+    const onVisibility = () => { if (document.visibilityState === 'visible') reread.current() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [active])
+
+  // A finished turn moved the numbers. Ask the Host for a fresh probe — its
+  // tracker coalesces, so this cannot spawn one `agy` per turn — and the poll
+  // above keeps every other surface aligned with the result.
+  const lastSettle = useRef(settleTick)
+  useEffect(() => {
+    if (!active) {
+      lastSettle.current = settleTick
+      return
+    }
+    if (settleTick === lastSettle.current) return
+    lastSettle.current = settleTick
+    void refresh(true)
+  }, [active, settleTick])
 
   return {
     quota,
@@ -272,13 +313,15 @@ function Bar({ reading, label, t }: { reading: BucketReading; label: string; t: 
  * pool, each with its own verdict. A pool that ran out never implies the other
  * one did, so there is no single global "tone" for the card.
  */
-export function QuotaFooterEntry({ wide, showQuota, open, t }: {
+export function QuotaFooterEntry({ wide, showQuota, open, settleTick = 0, t }: {
   readonly wide: boolean
   readonly showQuota: boolean
   readonly open: () => void
+  /** Increments when the visible conversation finishes a turn. */
+  readonly settleTick?: number
   readonly t: Translate
 }) {
-  const state = useQuota(showQuota)
+  const state = useQuota(showQuota, settleTick)
   // A disabled toggle registers nothing visible and polls nothing.
   if (!showQuota) return null
   const pools = poolsOf(state.quota)
@@ -426,24 +469,26 @@ function PoolCell({ pool, window: labelKey, reading, t }: {
   const windowText = t(labelKey)
   if (reading === undefined) {
     return <div className="agy-quota-cell" data-empty="true" aria-label={`${poolName} ${windowText}`}>
-      <span className="agy-quota-cell-window">{windowText}</span>
-      <span className="agy-quota-cell-value agy-muted">{t('quotaNoWindows')}</span>
+      <span className="agy-quota-window-head">
+        <span className="agy-quota-window-label">{windowText}</span>
+        <span className="agy-quota-window-value agy-muted">{t('quotaNoWindows')}</span>
+      </span>
     </div>
   }
   const reset = formatResetCompact(reading)
   return <div className="agy-quota-cell" data-tone={reading.tone} aria-label={`${poolName} ${windowText}`}>
-    <span className="agy-quota-cell-head">
-      <span className="agy-quota-cell-window">{windowText}</span>
-      <span className="agy-quota-cell-value"
+    <span className="agy-quota-window-head">
+      <span className="agy-quota-window-label">{windowText}</span>
+      <span className="agy-quota-window-value"
         data-exhausted={reading.percent === 0 ? 'true' : undefined}
         data-disabled={reading.tone === 'disabled' ? 'true' : undefined}>
         {readingValue(reading, t)}
       </span>
     </span>
-    <span className="agy-quota-cell-bar">
+    <span className="agy-quota-window-bar">
       <Bar reading={reading} label={`${poolName} ${windowText}`} t={t} />
     </span>
-    {reset && <span className="agy-quota-reset">{reset} {t('quotaResetSuffix')}</span>}
+    {reset !== '' && <span className="agy-quota-window-reset">{reset} {t('quotaResetSuffix')}</span>}
   </div>
 }
 
@@ -456,15 +501,9 @@ function PoolCell({ pool, window: labelKey, reading, t }: {
  * into the other.
  */
 export function QuotaPanel({ close, t }: { readonly close: () => void; readonly t: Translate }) {
+  // The panel polls the Host cache like the sidebar card does; the previous
+  // 60s interval spawned an `agy` probe every minute just to look at it.
   const state = useQuota(true)
-  // The loader object is rebuilt every render, so the interval reads the latest
-  // refresh through a ref instead of being torn down and recreated each time.
-  const latest = useRef(state)
-  latest.current = state
-  useEffect(() => {
-    const timer = setInterval(() => { void latest.current.refresh(true) }, PANEL_REFRESH_MS)
-    return () => clearInterval(timer)
-  }, [])
 
   const pools = poolsOf(state.quota)
   const updated = formatTime(state.quota?.updatedAt ?? null)
@@ -472,7 +511,17 @@ export function QuotaPanel({ close, t }: { readonly close: () => void; readonly 
 
   return <section className="agy-quota-panel" data-agy-quota-panel="true" aria-label={t('quotaTitle')}>
     <header className="agy-quota-panel-head">
-      <h2>{t('quotaTitle')}</h2>
+      <div className="agy-quota-panel-title">
+        <h2>{t('quotaTitle')}</h2>
+        <div className="agy-quota-meta">
+          {state.quota && <small className="agy-muted" data-status={state.quota.status}>
+            {t(state.quota.status === 'ready' ? 'quotaReady'
+              : state.quota.status === 'stale' ? 'quotaStale'
+                : state.quota.status === 'unavailable' ? 'quotaUnavailable' : 'quotaIdle')}
+          </small>}
+          {updated && <small className="agy-muted">{t('quotaUpdated', { time: updated })}</small>}
+        </div>
+      </div>
       <div className="agy-quota-panel-actions">
         <button type="button" disabled={state.denied || state.refreshing}
           onClick={() => void state.refresh(false)}>
@@ -481,14 +530,6 @@ export function QuotaPanel({ close, t }: { readonly close: () => void; readonly 
         <button type="button" onClick={close}>{t('quotaClosePanel')}</button>
       </div>
     </header>
-    <div className="agy-quota-meta">
-      {state.quota && <small className="agy-muted" data-status={state.quota.status}>
-        {t(state.quota.status === 'ready' ? 'quotaReady'
-          : state.quota.status === 'stale' ? 'quotaStale'
-            : state.quota.status === 'unavailable' ? 'quotaUnavailable' : 'quotaIdle')}
-      </small>}
-      {updated && <small className="agy-muted">{t('quotaUpdated', { time: updated })}</small>}
-    </div>
     <QuotaNotice state={state} t={t} />
     {pools.length > 0 && <>
       <p className="agy-muted agy-quota-pool-hint">{t('quotaPoolHint')}</p>
@@ -534,6 +575,8 @@ interface ConfigFormsLike {
 /** One row of the session list; `retainedBy.mainView` marks the visible one. */
 interface SessionRowLike {
   readonly retainedBy: Readonly<{ mainView?: number }>
+  /** Host running state: true while a turn streams in that session. */
+  readonly running?: boolean
 }
 
 interface SessionListStateLike {
@@ -582,6 +625,36 @@ function mainSessionIdOf(list: SessionListStateLike | undefined): string | undef
   const ids = Object.keys(list.byId)
   const retained = ids.filter(id => ((list.byId[id]?.retainedBy.mainView) ?? 0) > 0)
   return retained.length === 1 ? retained[0] : undefined
+}
+
+/**
+ * Counts finished turns of the visible conversation.
+ *
+ * `0` until a turn settles, then `1`, `2`, … — a counter rather than a boolean
+ * so a surface can react to every completion. Switching conversations re-arms
+ * the watcher without counting the switch itself as a finished turn.
+ */
+function useTurnSettleTick(sessions: SessionsLike | undefined, sessionId: string | undefined): number {
+  const subscribe = useMemo(
+    () => sessions ? (listener: () => void) => sessions.list.subscribe(listener) : NO_SUBSCRIBE,
+    [sessions],
+  )
+  const getSnapshot = useMemo(() => sessions ? () => sessions.list.getSnapshot() : NO_VALUE, [sessions])
+  const list = useSyncExternalStore(subscribe, getSnapshot, NO_VALUE) as SessionListStateLike | undefined
+  const running = sessionId !== undefined && list?.byId[sessionId]?.running === true
+  const [tick, setTick] = useState(0)
+  const lastSession = useRef(sessionId)
+  const wasRunning = useRef(running)
+  useEffect(() => {
+    if (lastSession.current !== sessionId) {
+      lastSession.current = sessionId
+      wasRunning.current = running
+      return
+    }
+    if (wasRunning.current && !running) setTick(value => value + 1)
+    wasRunning.current = running
+  }, [running, sessionId])
+  return tick
 }
 
 /**
@@ -660,11 +733,13 @@ export function QuotaFooterSlot({ wide, configForms, layout, sessions, t }: {
   const { enabled, scope } = useSidebarQuotaSettings(configForms)
   const sessionId = useMainSessionId(sessions)
   const isAntigravity = useConversationIsAntigravity(sessions, sessionId)
+  const settleTick = useTurnSettleTick(sessions, sessionId)
   // `always` ignores the conversation; `antigravity` requires proving it.
   const visible = enabled && (scope === 'always' || isAntigravity)
   return <QuotaFooterEntry
     wide={wide !== false}
     showQuota={visible}
+    settleTick={settleTick}
     open={() => { layout?.selectPanel(QUOTA_PANEL_ID) }}
     t={t}
   />

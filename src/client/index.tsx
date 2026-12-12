@@ -4,13 +4,15 @@ import { LOCALE_NS, PLUGIN_ID, PLUGIN_NAME } from '../shared/constants.ts'
 import { timelineDefinitions } from './timeline-definitions.ts'
 import { PreSessionPanel } from './pre-session-panel.tsx'
 import { QUOTA_PANEL_ID, QuotaFooterSlot, QuotaPanelSlot } from './quota-panel.tsx'
+import { AgyContextMeter } from './context-meter.tsx'
+import { installRefreshTriggers, type RefreshTriggerSessions } from './refresh-triggers.ts'
 import { SettingsSection, type ConfigForms, type Sessions } from './settings.tsx'
 import { installStyles } from './styles.ts'
 import { dictionaries, type Translate } from './ui-copy.ts'
 import {
   CommandCard,
   FailedReasoningCard,
-  PlanCard,
+  QuestionCard,
   SubagentCard,
   ToolCallCard,
 } from './timeline-cards.tsx'
@@ -82,9 +84,9 @@ export function apply(ctx: ClientContextLike): void {
   const registerChatSlots = () => {
     registerSlot('conversation.chat.node',
       { key: 'antigravity/tool-call' }, ToolCallCard)
-    registerSlot('conversation.chat.node', { key: 'antigravity/plan' }, PlanCard)
     registerSlot('conversation.chat.node', { key: 'antigravity/subagent' }, SubagentCard)
     registerSlot('conversation.chat.node', { key: 'antigravity/command' }, CommandCard)
+    registerSlot('conversation.chat.node', { key: 'antigravity/question' }, QuestionCard)
     registerSlot('conversation.chat.node', { key: 'antigravity/failed-reasoning' }, FailedReasoningCard)
   }
 
@@ -125,18 +127,51 @@ export function apply(ctx: ClientContextLike): void {
   registerSlot('main', { key: QUOTA_PANEL_ID, inject: quotaFace }, QuotaPanelSlot)
   registerSlot('sidebar.footer.action', { id: QUOTA_PANEL_ID, order: 10, inject: quotaFace }, QuotaFooterSlot)
 
+  /**
+   * The context meter for Antigravity conversations.
+   *
+   * ACP keeps the model's context on agy's side, so DSH's native meter — a
+   * provider total next to three DSH-only parts — can never add up for these
+   * sessions. This occupant replaces it while an Antigravity conversation is on
+   * screen (see context-meter.tsx for the invariants) and renders nothing
+   * elsewhere, leaving the native meter in charge of every other provider.
+   */
+  registerSlot(
+    'conversation.composer.dock',
+    { id: 'antigravity/context-meter', order: 5, inject: () => ({ sessions: ctx.get?.('sessions') }) },
+    AgyContextMeter,
+  )
+
   registerChatSlots()
   // Access the optional service only inside its Cordis injection scope.
   // Reading a missing direct accessor on the root throws before the settings slot can activate.
   if (ctx.inject) ctx.inject(['uiConversation'], registerConversationEvents)
   else registerConversationEvents(ctx)
+
+  /**
+   * Freshness of the model list and the quota readout.
+   *
+   * Installed once for the plugin lifetime, inside the `sessions` injection
+   * scope because that service is optional. It is activity-driven (visible
+   * conversation / model selection), so nothing is polled while no Antigravity
+   * conversation is on screen.
+   */
+  if (ctx.inject) {
+    ctx.inject(['sessions'], scoped => {
+      const install = () => installRefreshTriggers({
+        sessions: scoped.get?.('sessions') as unknown as RefreshTriggerSessions | undefined,
+      })
+      if (scoped.effect) scoped.effect(install)
+      else effect(install)
+    })
+  }
 }
 
 export {
   ToolCallCard,
-  PlanCard,
   SubagentCard,
   CommandCard,
+  QuestionCard,
   FailedReasoningCard,
   PreSessionPanel,
   SettingsSection,

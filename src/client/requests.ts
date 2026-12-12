@@ -37,7 +37,15 @@ export function post(path: string, body: object, signal?: AbortSignal): Promise<
 type Decoder<T> = (value: unknown) => T
 
 export class HttpError extends Error {
-  constructor(readonly status: number) { super(`HTTP ${status}`) }
+  // Explicit field, not a constructor parameter property: Node's strip-only
+  // TypeScript loader (`node --test tests/*.test.ts`) cannot erase those, and
+  // this module is imported directly by the client tests.
+  readonly status: number
+
+  constructor(status: number) {
+    super(`HTTP ${status}`)
+    this.status = status
+  }
 }
 
 type Loaded<T> = { data?: T; failed?: boolean; status?: number }

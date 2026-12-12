@@ -68,6 +68,26 @@ import { UsageQuotaTracker, fetchAgyUsageQuota } from './usage-quota.ts'
 const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const DEFAULT_MAX_CACHED_SESSIONS = 6
 
+/**
+ * Minimum gap between two conversation-driven catalogue probes.
+ *
+ * A probe is a whole `agy acp` subprocess plus a `session/set_config_option`
+ * round-trip per advertised model, so it must not run per turn. One minute is
+ * the smallest window that keeps an entering/switching user feeling "fresh"
+ * while a long conversation cannot turn into a probe storm: a turn inside the
+ * window is answered from the last good snapshot, and the catalogue's normal
+ * `catalogTtlMs` reuse window still applies to every other caller.
+ */
+export const CATALOG_ACTIVITY_MIN_MS = 60_000
+/**
+ * Minimum gap between two conversation-driven quota reads.
+ *
+ * `agy usage` is a second subprocess start, so the same one-minute floor is
+ * applied; the tracker's own 15s auto-coalescing stays untouched for callers
+ * that use `{ auto: true }` (the settings page and the sidebar card).
+ */
+export const USAGE_ACTIVITY_MIN_MS = 60_000
+
 const RESTART_CONFIG_KEYS: (keyof AntigravityConfig)[] = [
   'binaryPath',
   'sandbox',
@@ -91,6 +111,8 @@ export interface AdapterContextLike {
   readonly workingDirectory: { get(session: unknown): string }
   readonly agents: { get(id: string): AdapterAgentLike | undefined }
   get?(service: string): unknown
+  /** Cordis event bus. Used to announce a changed model catalogue to DSH consumers. */
+  emit?(name: string, ...args: unknown[]): void
   logger?: { warn?(msg: string): void; info?(msg: string): void }
 }
 
@@ -107,6 +129,16 @@ export interface AdapterHooks {
     config: AntigravityConfig
   }) => Promise<string | undefined>
   readonly onAvailableCommandsUpdate?: (commands: readonly AcpAvailableCommand[]) => void
+  /**
+   * A background probe replaced the advertised model list.
+   *
+   * DSH caches `listModels()` per provider and has no polling of its own, so a
+   * catalogue that changes without this signal stays invisible in the model
+   * picker until something else forces a re-read. The adapter also emits
+   * `llm/models-updated`; this hook exists for the host registration that wants
+   * to re-commit routes (`registration.replace`).
+   */
+  readonly onModelsUpdated?: () => void
   /** Optional trusted identity boundary. Return an opaque authorization epoch, not a token.
    *  Standard AGY ACP does not currently expose such a signal; absent this hook stale entries are never routable. */
   readonly verifyCatalogScope?: (signal: AbortSignal) => Promise<string | undefined>
@@ -116,6 +148,8 @@ export interface AdapterOptions {
   readonly sessionIdleTtlMs?: number
   readonly maxCachedSessions?: number
   readonly hooks?: AdapterHooks
+  /** Injected clock. Defaults to `Date.now`; tests use it to advance the activity throttle. */
+  readonly now?: () => number
 }
 
 function classifyError(error: unknown): LlmError {
@@ -175,12 +209,15 @@ export class AntigravityAdapter extends LlmAdapter {
   private readonly optionSessionIdleTtlMs: number | undefined
   private readonly optionMaxCachedSessions: number | undefined
 
-  private readonly catalog = new ModelCatalog()
-  private readonly quota = new UsageQuotaTracker()
+  private readonly catalog: ModelCatalog
+  private readonly quota: UsageQuotaTracker
   private configGeneration = 0
   private lastConfig: AntigravityConfig
   private readonly sessionIdleTtlMs: number
   private readonly maxCachedSessions: number
+  private readonly now: () => number
+  /** Last catalogue signature announced to DSH, so an unchanged list never churns the picker. */
+  private publishedModels = ''
   private disposed = false
 
   constructor(
@@ -194,6 +231,12 @@ export class AntigravityAdapter extends LlmAdapter {
     this.ctx = ctx
     this.store = store
     this.hooks = options.hooks ?? {}
+    this.now = options.now ?? Date.now
+    // Catalogue ages and quota freshness are read through the same clock the
+    // activity throttle uses: mixing two clocks makes "just refreshed" depend
+    // on which code path observed it.
+    this.catalog = new ModelCatalog(this.now)
+    this.quota = new UsageQuotaTracker(this.now)
     this.lastConfig = snapshotConfig(config)
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
     this.maxCachedSessions = options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS
@@ -589,6 +632,70 @@ export class AntigravityAdapter extends LlmAdapter {
     }, options)
   }
 
+  /**
+   * A conversation just became active, entered, or changed its model.
+   *
+   * Called on ACP session establishment, on a confirmed model switch, and at the
+   * start of every turn. Both reads are strictly fire-and-forget: a probe spawns
+   * `agy`, so awaiting it here would delay the first token, and a failed probe
+   * must never fail a turn — every rejection is swallowed and surfaced through
+   * `catalogStatus()` / `usageStatus()` instead.
+   *
+   * Throttling keys off the tracker's own `checkedAt`, not off this call: a
+   * probe triggered by the client (entering a conversation) or by the settings
+   * page counts as the last check, so landing a prompt two seconds later does
+   * not spawn a second `agy`.
+   */
+  noteConversationActivity(): void {
+    if (this.disposed) return
+    this.triggerCatalogActivity()
+    this.triggerUsageActivity()
+  }
+
+  private triggerCatalogActivity(): void {
+    const status = this.catalog.status()
+    if (status.status === 'refreshing' || !this.due(status.checkedAt, CATALOG_ACTIVITY_MIN_MS)) return
+    void this.discoverCatalog(true).catch(() => undefined)
+  }
+
+  private triggerUsageActivity(): void {
+    const status = this.quota.status()
+    if (status.status === 'refreshing' || !this.due(status.checkedAt, USAGE_ACTIVITY_MIN_MS)) return
+    // Not `{ auto: true }`: the floor above is already stricter than the
+    // tracker's auto-coalescing window, and auto would make this path silently
+    // skip when an unrelated auto refresh landed moments earlier.
+    void this.refreshUsage().catch(() => undefined)
+  }
+
+  private due(checkedAt: number | null, minMs: number): boolean {
+    return checkedAt === null || this.now() - checkedAt >= minMs
+  }
+
+  /**
+   * Tell DSH that the advertised models changed.
+   *
+   * Comparing a signature (id + display name) keeps a no-op probe from
+   * re-committing routes on every conversation entry, which would make the model
+   * picker flicker. The current per-conversation selection is session state and
+   * is deliberately never touched here: a refresh may move agy's own default,
+   * but the user's choice stays what the next turn applies.
+   */
+  private publishModelsIfChanged(): void {
+    const signature = this.catalog.status().models.map(model => `${model.id}\u0000${model.name}`).join('\n')
+    if (signature === this.publishedModels) return
+    this.publishedModels = signature
+    try {
+      this.ctx.emit?.('llm/models-updated', PROVIDER_ID)
+    } catch (error) {
+      this.ctx.logger?.warn?.(`Antigravity could not announce its model catalogue: ${String(error)}`)
+    }
+    try {
+      this.hooks.onModelsUpdated?.()
+    } catch (error) {
+      this.ctx.logger?.warn?.(`Antigravity model update hook failed: ${String(error)}`)
+    }
+  }
+
   private async discoverCatalog(force: boolean): Promise<void> {
     const config = snapshotConfig(this.config)
     await this.catalog.discover({
@@ -636,6 +743,10 @@ export class AntigravityAdapter extends LlmAdapter {
         }
       },
     })
+    // Reached for every discovery path — the settings Refresh button, the
+    // picker's out-of-window revalidation, and the activity trigger — so a
+    // changed list always reaches DSH instead of waiting for a manual refresh.
+    this.publishModelsIfChanged()
   }
 
   private async verifiedCatalogScope(executable: string, cwd: string, signal: AbortSignal): Promise<string | undefined> {
@@ -903,6 +1014,11 @@ export class AntigravityAdapter extends LlmAdapter {
     }
     this.activePrompts.set(sessionId, 1)
     this.clearIdleTimer(sessionId)
+    // A turn starting IS the moment the user is looking at this conversation:
+    // entering it, coming back to it, or sending the message that follows a
+    // model switch. Both reads are throttled and non-blocking (see the method),
+    // so this cannot delay the first token or fail the turn.
+    this.noteConversationActivity()
     let session = this.sessions.get(sessionId)
 
     try {
@@ -940,6 +1056,7 @@ export class AntigravityAdapter extends LlmAdapter {
             agent,
             approval: this.ctx.get?.('approval') as ApprovalServiceLike | undefined,
             userQuestions: this.ctx.get?.('userQuestions') as UserQuestionsServiceLike | undefined,
+            ...(this.ctx.logger ? { logger: this.ctx.logger } : {}),
             permission,
             resolvePermission: () => this.effectivePermissionFor(sessionId, agent),
             cwd,
@@ -1016,6 +1133,10 @@ export class AntigravityAdapter extends LlmAdapter {
       try {
         await session.applySelection(options.model, options.reasoningEffort, options.signal)
         this.assertGeneration(generation)
+        // ACP confirmed the requested route. A switch is exactly the other
+        // moment the catalogue/quota must not be stale, so re-check them (the
+        // prompt-start call above is throttled, so this is normally a no-op).
+        this.noteConversationActivity()
 
         // Commit forwardedMessageIds right at dispatch (after all generation & preflight checks pass)
         const lastSig = messageSignature(pendingHumanMessages.at(-1)!)

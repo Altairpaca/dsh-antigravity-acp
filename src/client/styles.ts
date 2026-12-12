@@ -279,30 +279,17 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
   max-height: 240px;
   overflow: auto;
 }
-.agy-progress-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--dsw-surface-tertiary, rgba(128, 128, 128, 0.18));
-  overflow: hidden;
-}
-.agy-progress-bar {
-  height: 100%;
-  background: #658eff;
-  transition: width 180ms ease;
-}
-.agy-plan-list {
+.agy-card-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
-.agy-plan-item {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
+.agy-card-list li { display: flex; flex-direction: column; gap: 2px; }
+.agy-card .agy-muted { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.agy-pre-question-content { white-space: pre-wrap; word-break: break-all; }
 .agy-panel {
   border: 1px solid var(--dsw-border, rgba(128, 128, 128, 0.22));
   border-radius: 10px;
@@ -476,25 +463,78 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
 .agy-quota-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
+  align-items: baseline;
+  gap: 4px 10px;
 }
 .agy-quota-pool-hint { margin: 0; }
+/* ------------------------------------------------------------------ *
+ * One quota window, shared by every surface
+ *
+ * The sidebar card, the main panel and the Settings page all render the same
+ * three-row unit: label + value, a FULL-WIDTH bar, then the reset stamp.
+ * Keeping one set of classes is what stops three slightly different
+ * readings of the same number from drifting apart.
+ * ------------------------------------------------------------------ */
+.agy-quota-window-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.agy-quota-window-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+.agy-quota-window-value {
+  margin-left: auto;
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+}
+.agy-quota-window-value[data-tone='warn'] { color: var(--dsw-alias-state-warn-label, #d97706); }
+.agy-quota-window-value[data-tone='danger'],
+.agy-quota-window-value[data-exhausted='true'] { color: var(--dsw-alias-state-error-primary); }
+.agy-quota-window-value[data-disabled='true'] { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+/* The bar owns its row: width 100% and no fixed width, so it can never be
+   squeezed into the remainder left over beside a number. */
+.agy-quota-window-bar {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.agy-quota-window-bar > .agy-usage-bar { width: 100%; height: 5px; }
+.agy-quota-window-reset {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* The 2x2 pool grid: one ROW per pool, one COLUMN per window. */
 .agy-quota-grid {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .agy-quota-grid-head,
 .agy-quota-grid-row {
   display: grid;
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: minmax(104px, 156px) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
   align-items: stretch;
 }
-.agy-quota-grid-head { align-items: end; }
+.agy-quota-grid-head { align-items: end; gap: 18px; }
 .agy-quota-grid-col {
   font-size: 12px;
   color: var(--dsw-alias-label-tertiary);
@@ -503,16 +543,16 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
 .agy-quota-grid-row {
   border-radius: 10px;
   background: var(--dsw-alias-bg-module-platform);
-  padding: 10px 12px;
+  padding: 12px 14px;
 }
 /* The row header owns the pool verdict; its accent never crosses into a cell. */
 .agy-quota-grid-pool {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   justify-content: center;
   min-width: 0;
-  padding-left: 9px;
+  padding-left: 10px;
   border-left: 3px solid var(--dsw-alias-border-l2);
 }
 .agy-quota-grid-row[data-tone='warn'] .agy-quota-grid-pool { border-left-color: var(--dsw-alias-state-warn-primary, #d97706); }
@@ -530,39 +570,20 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
 .agy-quota-cell {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
-.agy-quota-cell-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.agy-quota-cell-window {
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
-}
-.agy-quota-cell-value {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-}
-/* A shorter bar keeps the grid visually light; the number carries the reading. */
-.agy-quota-cell-bar {
-  display: flex;
-  max-width: 160px;
-}
-.agy-quota-cell-bar > .agy-usage-bar { width: 100%; }
-.agy-quota-cell-value[data-exhausted='true'] { color: var(--dsw-alias-state-error-primary); }
-.agy-quota-cell-value[data-disabled='true'] { color: var(--dsw-alias-label-tertiary); }
+/* The panel cell keeps the same full-width bar, one step taller than the card. */
+.agy-quota-cell > .agy-quota-window-bar > .agy-usage-bar { height: 6px; }
 .agy-usage-bar {
+  display: block;
   overflow: hidden;
   border-radius: 999px;
   height: 5px;
   background: var(--dsw-alias-border-l2);
 }
 .agy-usage-fill {
+  display: block;
   width: 100%;
   height: 100%;
   border-radius: 999px;
@@ -731,15 +752,22 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   height: 100%;
   overflow-y: auto;
-  padding: 20px 24px 32px;
+  padding: 18px 22px 30px;
   color: var(--dsw-alias-label-primary);
 }
-.agy-quota-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.agy-quota-panel-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
-.agy-quota-panel-actions { display: flex; gap: 8px; }
+.agy-quota-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.agy-quota-panel-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.agy-quota-panel-head h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.agy-quota-panel-actions { display: flex; flex: none; gap: 8px; }
 .agy-quota-notice { margin: 0; color: var(--dsw-alias-label-secondary); }
 /* Settings-page quota grid: same 2x2 pool model, form-sized cells. */
 .agy-settings-quota-hint { margin: 0; }
@@ -785,6 +813,160 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
 .agy-settings-quota-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .agy-settings-quota-cell-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .agy-settings-quota-cell-label { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+/* Same full-width, panel-height bar as the main panel — the Settings page
+   reuses the shared value/reset classes, so only the height is page-specific. */
+.agy-settings-quota-cell > .agy-usage-bar { height: 6px; }
+/* ------------------------------------------------------------------ *
+ * Antigravity context meter
+ *
+ * Sits in the composer dock where the native meter lives and mirrors its
+ * geometry (14px ring, 2px stroke, 4px stacked bar) so the switch is not
+ * visible as a layout change. The dock carries the data-agy-context marker
+ * while this meter is mounted; the native meter's root is the only direct span
+ * child carrying an inline anchor-name, so it hides there without touching the
+ * provider data every other surface reads.
+ * ------------------------------------------------------------------ */
+[data-agy-context] > span[style*='anchor-name'] {
+  display: none !important;
+}
+.agy-ctx {
+  display: inline-flex;
+  flex: none;
+}
+.agy-ctx-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 1px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-variant-numeric: tabular-nums;
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  white-space: nowrap;
+  cursor: pointer;
+}
+.agy-ctx-trigger[aria-expanded='true'],
+.agy-ctx-trigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+.agy-ctx-track {
+  fill: none;
+  stroke: var(--dsw-alias-border-l3);
+  stroke-width: 2;
+}
+.agy-ctx-fill {
+  fill: none;
+  stroke: var(--dsw-alias-label-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.agy-ctx[data-tone='warn'] .agy-ctx-fill { stroke: var(--dsw-alias-state-warn-primary, #d97706); }
+.agy-ctx[data-tone='danger'] .agy-ctx-fill { stroke: var(--dsw-alias-state-error-primary); }
+.agy-ctx-panel {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg, 12px);
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-module-platform, #fff));
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.18));
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+.agy-ctx-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.agy-ctx-title {
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 500;
+}
+.agy-ctx-head-percent {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+}
+.agy-ctx-head-percent[data-tone='warn'] { color: var(--dsw-alias-state-warn-label, #d97706); }
+.agy-ctx-head-percent[data-tone='danger'] { color: var(--dsw-alias-state-error-primary); }
+.agy-ctx-figures {
+  margin-left: auto;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+}
+.agy-ctx-bar {
+  display: flex;
+  gap: 1px;
+  margin: 10px 0 12px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  overflow: hidden;
+}
+.agy-ctx-segment {
+  flex: none;
+  min-width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-dimmed, #9ca3af);
+}
+.agy-ctx-swatch {
+  display: inline-block;
+  margin-right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  vertical-align: baseline;
+  background: var(--dsw-alias-label-dimmed, #9ca3af);
+}
+.agy-ctx-segment[data-row='messages'],
+.agy-ctx-swatch[data-row='messages'] { background: var(--dsw-alias-chart-messages); }
+.agy-ctx-segment[data-row='tools'],
+.agy-ctx-swatch[data-row='tools'] { background: var(--dsw-alias-chart-tools); }
+.agy-ctx-segment[data-row='system'],
+.agy-ctx-swatch[data-row='system'] { background: var(--dsw-alias-chart-system); }
+.agy-ctx-rows {
+  margin: 0;
+}
+.agy-ctx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+}
+.agy-ctx-row dt { color: var(--dsw-alias-label-secondary); }
+.agy-ctx-row dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+}
+.agy-ctx-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.agy-ctx-window { font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) {
   .agy-quota-grid-head { display: none; }
   .agy-quota-grid-row { grid-template-columns: minmax(0, 1fr); }

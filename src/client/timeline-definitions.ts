@@ -3,7 +3,7 @@ import type { ConversationNodeDefinitionInput } from '@deepseek-ai/dsh-client-ui
 import { PLUGIN_RECORD_TYPES } from '../shared/constants.ts'
 import type {
   AntigravityCommandRecord,
-  AntigravityPlanRecord,
+  AntigravityQuestionRecord,
   AntigravitySubagentRecord,
   AntigravityToolCallRecord,
 } from '../shared/types.ts'
@@ -81,10 +81,11 @@ export const timelineDefinitions = [
       return { name, title: typeof record.title === 'string' ? record.title : name, time,
         status: closed ? 'settled' : record.status === 'in_progress' ? 'running' : record.status === 'pending' ? 'pending' : 'settled' }
     }),
-  timelineDefinition<AntigravityPlanRecord>('antigravity/plan', PLUGIN_RECORD_TYPES.plan,
-    record => Array.isArray(record.entries) ? 'plan' : undefined),
   timelineDefinition<AntigravitySubagentRecord>('antigravity/subagent', PLUGIN_RECORD_TYPES.subagent,
     record => nonempty(record.runId)),
   timelineDefinition<AntigravityCommandRecord>('antigravity/command', PLUGIN_RECORD_TYPES.command,
     record => nonempty(record.command) ? `${record.step}:${record.command}` : undefined),
+  // One card per elicitation round trip, anchored at the prompt it happened in.
+  timelineDefinition<AntigravityQuestionRecord>('antigravity/question', PLUGIN_RECORD_TYPES.question,
+    record => Number.isSafeInteger(record.at) ? `${record.step}:${record.at}` : undefined),
 ] as const

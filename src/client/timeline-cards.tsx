@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import type {
   AntigravityCommandRecord,
-  AntigravityPlanRecord,
+  AntigravityQuestionRecord,
   AntigravitySubagentRecord,
 } from '../shared/types.ts'
 
@@ -30,50 +30,6 @@ function statusBadgeClass(status: string): string {
     default:
       return 'agy-badge agy-badge-pending'
   }
-}
-
-export function PlanCard({ node }: ChatNodeComponentProps<AntigravityPlanRecord>) {
-  const data = node.data
-  const total = data.entries.length
-  const completed = data.entries.filter(e => e.status === 'completed').length
-  const pct = total > 0 ? Math.round((completed / total) * 100) : 0
-  const [expanded, setExpanded] = useState(true)
-
-  return (
-    <div className="agy-card" data-agy-card="plan">
-      <button
-        type="button"
-        className="agy-card-header"
-        onClick={() => setExpanded(v => !v)}
-        aria-expanded={expanded}
-      >
-        <span className="agy-badge agy-badge-running">PLAN</span>
-        <span className="agy-card-title">
-          Execution Plan ({completed}/{total})
-        </span>
-        <span className="agy-card-meta">{pct}%</span>
-        <span className="agy-card-meta">{expanded ? '▾' : '▸'}</span>
-      </button>
-      {expanded && (
-        <div className="agy-card-body">
-          <div className="agy-progress-track">
-            <div className="agy-progress-bar" style={{ width: `${pct}%` }} />
-          </div>
-          <ul className="agy-plan-list">
-            {data.entries.map((entry, idx) => {
-              const icon = entry.status === 'completed' ? '✓' : entry.status === 'in_progress' ? '●' : '○'
-              return (
-                <li key={entry.id ?? idx} className="agy-plan-item">
-                  <span>{icon}</span>
-                  <span>{entry.content}</span>
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      )}
-    </div>
-  )
 }
 
 export function SubagentCard({ node }: ChatNodeComponentProps<AntigravitySubagentRecord>) {
@@ -145,6 +101,75 @@ export function FailedReasoningCard({ node }: ChatNodeComponentProps<{ reasoning
         <div className="agy-card-body">
           {node.data.reasoning && <pre className="agy-pre">{node.data.reasoning}</pre>}
           {node.data.error && <pre className="agy-pre">{node.data.error}</pre>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * One agy `ask_question` round trip. Answers the two questions the raw
+ * transcript cannot: which options agy offered, and what DSH actually returned
+ * to it over ACP.
+ */
+export function QuestionCard({ node, t }: ChatNodeComponentProps<AntigravityQuestionRecord>) {
+  const data = node.data
+  const [expanded, setExpanded] = useState(true)
+  const label = (key: string, fallback: string) => t?.(key) ?? fallback
+  const total = data.questions.length
+  const answered = data.questions.filter(question => question.answered).length
+  const offered = data.questions.reduce((sum, question) => sum + question.options.length, 0)
+  const declined = data.declined
+  return (
+    <div className="agy-card" data-agy-card="question" data-status={declined ? 'declined' : 'completed'}>
+      <button
+        type="button"
+        className="agy-card-header"
+        onClick={() => setExpanded(v => !v)}
+        aria-expanded={expanded}
+      >
+        <span className={declined ? 'agy-badge agy-badge-pending' : 'agy-badge agy-badge-completed'}>
+          {declined ? 'DECLINED' : 'QUESTION'}
+        </span>
+        <span className="agy-card-title">
+          {label('questionTitle', 'AGY asked')} {total}
+        </span>
+        <span className="agy-card-meta">
+          {answered}/{total} · {offered} {label('questionOptions', 'options')}
+        </span>
+        <span className="agy-card-meta">{expanded ? '▾' : '▸'}</span>
+      </button>
+      {expanded && (
+        <div className="agy-card-body">
+          {declined && data.reason && (
+            <div className="agy-muted">{label('questionDeclined', 'Not returned to agy')}: {data.reason}</div>
+          )}
+          <ol className="agy-card-list">
+            {data.questions.map(question => (
+              <li key={question.id} data-question-id={question.id}>
+                <div>
+                  {question.answered ? '✓ ' : '○ '}
+                  {question.question}
+                  {question.multiSelect && <span className="agy-card-meta"> (multi)</span>}
+                </div>
+                {question.options.length > 0 && (
+                  <div className="agy-card-meta">{question.options.join(' · ')}</div>
+                )}
+              </li>
+            ))}
+          </ol>
+          {data.content && (
+            <>
+              <div className="agy-card-meta">{label('questionContent', 'Content returned to agy over ACP')}</div>
+              <pre className="agy-pre agy-pre-question-content">{JSON.stringify(data.content)}</pre>
+            </>
+          )}
+          {data.issues && data.issues.length > 0 && (
+            <>
+              <div className="agy-card-meta">{label('questionIssues', 'Not representable in the ACP schema')}</div>
+              <pre className="agy-pre">{data.issues.join('\n')}</pre>
+            </>
+          )}
         </div>
       )}
     </div>

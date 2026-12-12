@@ -75,6 +75,9 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   { key: 'allowNonLocalhost', kind: 'checkbox', group: 'advanced', effect: 'next-conversation' },
   { key: 'generateTitle', kind: 'checkbox', group: 'advanced', effect: 'next-turn' },
   { key: 'showToolUpdates', kind: 'checkbox', group: 'advanced', effect: 'next-turn' },
+  // Diagnostic only: log the agy → DSH question round trip (questions, options,
+  // the content sent back over ACP). Changes no behaviour.
+  { key: 'debugElicitation', kind: 'checkbox', group: 'advanced', effect: 'next-turn', hint: 'debugElicitationHint' },
   // Display-only: the sidebar reads the stored document, so saving flips it live.
   // It is a client render decision, not an AGY process setting.
   { key: 'showSidebarQuota', kind: 'checkbox', group: 'advanced', effect: 'next-turn', hint: 'showSidebarQuotaHint' },

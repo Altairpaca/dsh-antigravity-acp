@@ -237,6 +237,12 @@ export class UsageQuotaTracker {
   private inFlight: Promise<UsageQuotaStatus> | undefined
   private autoCooldownUntil = 0
   private generation = 0
+  /** Injected clock so freshness/throttle decisions are testable without wall-clock sleeps. */
+  private readonly now: () => number
+
+  constructor(now: () => number = Date.now) {
+    this.now = now
+  }
 
   status(): UsageQuotaStatus {
     const state: UsageQuotaState = this.inFlight
@@ -272,7 +278,7 @@ export class UsageQuotaTracker {
     options?: { readonly auto?: boolean },
   ): Promise<UsageQuotaStatus> {
     if (this.inFlight) return this.inFlight
-    if (options?.auto === true && Date.now() < this.autoCooldownUntil) {
+    if (options?.auto === true && this.now() < this.autoCooldownUntil) {
       return this.status()
     }
 
@@ -282,7 +288,7 @@ export class UsageQuotaTracker {
       try {
         const snapshot = await probe()
         if (generation !== this.generation) return this.status()
-        const now = Date.now()
+        const now = this.now()
         this.lastSnapshot = snapshot
         this.checkedAt = now
         this.updatedAt = now
@@ -290,7 +296,7 @@ export class UsageQuotaTracker {
         this.autoCooldownUntil = now + USAGE_AUTO_REFRESH_COALESCE_MS
       } catch (error) {
         if (generation !== this.generation) return this.status()
-        const now = Date.now()
+        const now = this.now()
         this.checkedAt = now
         this.errorCode = classifyUsageError(error)
         this.autoCooldownUntil = now + USAGE_AUTO_RETRY_MS

@@ -65,6 +65,7 @@ const EFFECT_OF: Record<string, ConfigEffect> = {
   showToolUpdates: 'next-turn',
   showSidebarQuota: 'next-turn',
   showSidebarQuotaScope: 'next-turn',
+  debugElicitation: 'next-turn',
 }
 
 const GROUP_OF: Record<string, ConfigGroup> = {
@@ -100,6 +101,7 @@ const GROUP_OF: Record<string, ConfigGroup> = {
   showToolUpdates: 'advanced',
   showSidebarQuota: 'advanced',
   showSidebarQuotaScope: 'advanced',
+  debugElicitation: 'advanced',
 }
 
 const KIND_OF: Record<string, ConfigFieldKind> = {
@@ -135,6 +137,7 @@ const KIND_OF: Record<string, ConfigFieldKind> = {
   showToolUpdates: 'checkbox',
   showSidebarQuota: 'checkbox',
   showSidebarQuotaScope: 'text',
+  debugElicitation: 'checkbox',
 }
 
 function unwrap<T>(value: unknown): T {
@@ -202,6 +205,7 @@ describe('config metadata completeness', () => {
         'allowNonLocalhost',
         'generateTitle',
         'showToolUpdates',
+        'debugElicitation',
         'showSidebarQuota',
         'showSidebarQuotaScope',
       ],

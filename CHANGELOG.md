@@ -4,6 +4,23 @@ All notable changes to `@altairpaca/dsh-antigravity` are documented in this file
 
 This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 
+## 0.4.0 (2026-12-12)
+
+### Added
+- **AGY-true Context Meter (`context-meter`, `context-reading`)**: Antigravity conversations report the occupancy AGY itself reports, clamped to AGY's window, instead of DSH's own estimate. Its parts — conversation, tools, system prompt, and AGY's built-in context (system prompt, built-in tool schemas, and the file/command traffic that only lives on AGY's side) — always sum to that total. DSH's native meter yields to it for these conversations only, and `request/context` keeps its window so other statistics stay correct.
+- **Native Step List (`update_steps`)**: AGY's `update_steps` tool calls and ACP `plan` updates drive DSH's native steps/todo list. Duplicate titles are disambiguated rather than dropped, every change replaces the whole list, and an empty list clears it. No second plan card is drawn in the transcript.
+- **Live Quota & Catalogue Freshness (`refresh-triggers`)**: Entering or switching an Antigravity conversation, switching models, and settling a turn refresh the Host's cached model catalogue and quota. The sidebar quota card re-reads that cache every few seconds and immediately when a hidden tab becomes visible.
+- **AGY Question Bridge (`elicitation`)**: AGY's `ask_question` round trip is bridged to DSH user questions — the ACP form schema is planned back into real questions, answers are mapped into the exact ACP `content`, lossy mappings are reported, and the optional `debugElicitation` diagnostics switch logs the whole round trip.
+
+### Changed
+- The opened quota panel shares one three-row window unit (label + value, a full-width bar, then the reset stamp); the sidebar card keeps its original compact two-column layout.
+- The panel no longer starts an `agy` probe every 60 seconds: readouts poll the Host cache, while probes run on explicit actions, conversation entry, model switches, and finished turns.
+
+### Fixed
+- **Context Pressure Overshoot (`event-mapper`)**: Usage samples AGY reports above its own window are clamped, so the meter can no longer show more than 100% or a six-digit token count against a smaller window.
+- **Model Catalogue Propagation (`adapter`)**: Background catalogue refreshes now reach DSH's model picker, so a newly released model appears without waiting for the 10-minute reuse window; a refresh never resets the conversation's current selection.
+- **Quota Card Drift (`quota-panel`)**: The sidebar card and the Host cache no longer drift apart between page reloads.
+
 ## 0.3.0 (2026-12-08)
 
 ### Added

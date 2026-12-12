@@ -74,6 +74,103 @@ describe('P2: Full ACP native capabilities (modes, usage/tier, titles, elicitati
     }
   })
 
+  it('maps a real agy ask_question form to its 3 questions + options, and returns const-encoded answers', async () => {
+    const runtime = createMockSubprocessRuntime()
+    const ctx = createFakeContext({
+      runtime,
+      userQuestionAnswer: [
+        { id: 'q1', selected: ['Python'] },
+        { id: 'q2', selected: [], custom: '只写冒烟测试' },
+        // q3 is skipped: no item at all, which agy reports as "已跳过".
+      ],
+    })
+    const store = new MemoryBindingStore()
+    const config = resolveConfig({ ...DEFAULT_CONFIG, binaryPath: 'mock-agy' })
+    const adapter = new AntigravityAdapter(config, ctx as any, store)
+    const agent = new FakeAgent('sess-p2-ask-agy')
+    ctx.agents.register(agent)
+
+    try {
+      const chunks = []
+      for await (const chunk of adapter.stream({
+        provider: PROVIDER_ID,
+        model: 'gemini-3-pro',
+        sessionId: agent.id as any,
+        messages: [{ id: 'm1', role: 'user', content: '[ELICIT_AGY] ask me' }],
+      } as any)) {
+        chunks.push(chunk)
+      }
+
+      assert.equal(ctx.userQuestions.requests.length, 1)
+      const asked = ctx.userQuestions.requests[0]
+      assert.deepEqual(asked.questions.map((q: any) => q.id), ['q1', 'q2', 'q3'])
+      assert.deepEqual(asked.questions.map((q: any) => q.options?.length ?? 0), [4, 3, 3])
+      assert.ok(!asked.questions.some((q: any) => q.question.includes('The agent has 3 questions')))
+
+      const text = chunks
+        .filter((c: any) => c.type === 'text-delta')
+        .map((c: any) => c.text)
+        .join('')
+      // Option labels travel back as agy's own `const` values.
+      assert.ok(text.includes('"action":"accept"'), text)
+      assert.ok(text.includes('"q1":"2"'), text)
+      assert.ok(text.includes('"q2_other":"只写冒烟测试"'), text)
+      // A skipped question is omitted, not invented.
+      assert.ok(!text.includes('"q3"'), text)
+
+      // The round trip is recorded in the timeline: questions + options in,
+      // exact ACP content out, so both directions are checkable.
+      const records = agent.session.events
+        .filter(event => event.type === 'plugin:antigravity/question')
+        .map(event => event.data as Record<string, any>)
+      assert.equal(records.length, 1)
+      const record = records[0]!
+      assert.equal(record.declined, false)
+      assert.deepEqual(record.questions.map((q: any) => q.id), ['q1', 'q2', 'q3'])
+      assert.deepEqual(record.questions.map((q: any) => q.options.length), [4, 3, 3])
+      assert.deepEqual(record.questions.map((q: any) => q.answered), [true, true, false])
+      assert.deepEqual(record.content, { q1: '2', q2_other: '只写冒烟测试' })
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
+  it('declines the form when every question was skipped', async () => {
+    const runtime = createMockSubprocessRuntime()
+    const ctx = createFakeContext({ runtime, userQuestionAnswer: [] })
+    const store = new MemoryBindingStore()
+    const config = resolveConfig({ ...DEFAULT_CONFIG, binaryPath: 'mock-agy' })
+    const adapter = new AntigravityAdapter(config, ctx as any, store)
+    const agent = new FakeAgent('sess-p2-ask-skip')
+    ctx.agents.register(agent)
+
+    try {
+      const chunks = []
+      for await (const chunk of adapter.stream({
+        provider: PROVIDER_ID,
+        model: 'gemini-3-pro',
+        sessionId: agent.id as any,
+        messages: [{ id: 'm1', role: 'user', content: '[ELICIT_AGY] ask me' }],
+      } as any)) {
+        chunks.push(chunk)
+      }
+      const text = chunks
+        .filter((c: any) => c.type === 'text-delta')
+        .map((c: any) => c.text)
+        .join('')
+      assert.ok(text.includes('"action":"decline"'), text)
+      const records = agent.session.events
+        .filter(event => event.type === 'plugin:antigravity/question')
+        .map(event => event.data as Record<string, any>)
+      assert.equal(records.length, 1)
+      assert.equal(records[0]!.declined, true)
+      assert.ok(String(records[0]!.reason).includes('skipped'))
+      assert.equal(records[0]!.content, undefined)
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
   it('provides collision-safe native slash command passthrough (/agy-compact, /agy-plan, /agy-mode, /grill-me)', async () => {
     const runtime = createMockSubprocessRuntime()
     const ctx = createFakeContext({ runtime })

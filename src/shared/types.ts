@@ -35,6 +35,38 @@ export interface AntigravityToolCallRecord {
   readonly updatedAt: number
 }
 
+/** One question agy asked, as DSH presented it (options = what agy offered). */
+export interface AntigravityQuestionRow {
+  readonly id: string
+  readonly question: string
+  readonly options: readonly string[]
+  readonly multiSelect?: boolean
+  /** The user supplied something for this question (a choice or free text). */
+  readonly answered: boolean
+}
+
+/**
+ * One agy `ask_question` round trip: the questions/options agy offered on the
+ * way in and the exact form `content` sent back over ACP. This is the record
+ * that makes "did the answer actually reach agy?" answerable from the timeline.
+ */
+export interface AntigravityQuestionRecord {
+  readonly turn: number
+  readonly step: number
+  readonly at: number
+  /** agy's form message, e.g. "The agent has 3 questions." Never a question itself. */
+  readonly message?: string
+  readonly questions: readonly AntigravityQuestionRow[]
+  /** Present when answers were returned; absent when the form was declined. */
+  readonly content?: Record<string, unknown>
+  readonly declined: boolean
+  /** Why the form was declined (no DSH answerer, cancelled turn, ...). */
+  readonly reason?: string
+  /** Answers DSH could not encode faithfully into agy's schema. */
+  readonly issues?: readonly string[]
+  readonly updatedAt: number
+}
+
 export interface AntigravityPlanEntry {
   readonly id?: string
   readonly content: string
@@ -149,6 +181,7 @@ declare module '@deepseek-ai/dsh-session' {
     'plugin:antigravity/plan': AntigravityPlanRecord
     'plugin:antigravity/subagent': AntigravitySubagentRecord
     'plugin:antigravity/command': AntigravityCommandRecord
+    'plugin:antigravity/question': AntigravityQuestionRecord
   }
 }
 

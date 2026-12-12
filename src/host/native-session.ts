@@ -18,6 +18,12 @@ import {
 } from './acp-process.ts'
 import type { AntigravityConfig } from './config.ts'
 import { AntigravityError } from './errors.ts'
+import {
+  planElicitationQuestions,
+  buildElicitationContent,
+  summarizeElicitation,
+  type ElicitationFormRequest,
+} from './elicitation.ts'
 import { emitPluginRecord, EventMapper, finishReasonFromStop, type SessionLogTarget } from './event-mapper.ts'
 import { currentModelId, findSelectOption, isAcpId, optionValues, type AcpConfigOption, type AcpPromptBlock } from './model-utils.ts'
 
@@ -37,14 +43,23 @@ export interface ApprovalServiceLike {
 export interface UserQuestionsServiceLike {
   ask(req: {
     agent?: unknown
-    questions: Array<{
+    questions: ReadonlyArray<{
       id: string
       question: string
       detail?: string
-      options?: Array<{ label: string; description?: string }>
+      options?: ReadonlyArray<{ label: string; description?: string }>
+      multiSelect?: boolean
     }>
     signal?: AbortSignal
-  }): Promise<{ answers?: Record<string, string | string[]> } | undefined>
+  }): Promise<{
+    /**
+     * DSH's `AskUserQuestionAnswer` batch: one item per question, `selected`
+     * labels plus optional `custom` free text. Typed loosely because an older
+     * answerer may still hand back a bare `{ questionId: value }` record; the
+     * mapper accepts both.
+     */
+    answers?: unknown
+  } | undefined>
 }
 
 export interface SessionBridgeLike {
@@ -73,6 +88,8 @@ export interface NativeSessionStartOptions {
   readonly onSessionInfoUpdate?: (info: { title?: string }) => void
   readonly onAvailableCommandsUpdate?: (commands: readonly AcpAvailableCommand[]) => void
   readonly onModeUpdate?: (mode: AcpMode) => void
+  /** Host logger for diagnostics (elicitation round trips, lossy mappings). */
+  readonly logger?: { info?(message: string): void; warn?(message: string): void }
   /** Resolved permission plan sampled when this conversation starts. */
   readonly permission?: EffectivePermission
   /** Re-read the live plan before each ACP permission request (preset switches apply next turn). */
@@ -156,6 +173,7 @@ export class NativeAcpSession {
   readonly agent: NativeSessionStartOptions['agent']
   readonly approval: ApprovalServiceLike | undefined
   readonly userQuestions: UserQuestionsServiceLike | undefined
+  private readonly logger: NativeSessionStartOptions['logger']
   readonly sessionId: string
   readonly cwd: string
   readonly bridges: readonly SessionBridgeLike[]
@@ -199,6 +217,7 @@ export class NativeAcpSession {
     this.agent = params.options.agent
     this.approval = params.options.approval
     this.userQuestions = params.options.userQuestions
+    this.logger = params.options.logger
     this.sessionId = params.sessionId
     this.cwd = params.options.cwd
     this.bridges = params.options.bridges ?? []
@@ -460,55 +479,118 @@ export class NativeAcpSession {
     return CANCELLED_PERMISSION
   }
 
+  /**
+   * Answer agy's `ask_question` tool, which arrives as ONE ACP form whose
+   * schema encodes every question as `<key>` plus a `<key>_other` free-text
+   * companion (see `elicitation.ts`). DSH gets the real questions with the
+   * options agy offered; the answers go back re-encoded into schema keys.
+   */
   async onElicitation(request: AcpElicitationRequest): Promise<AcpElicitationResponse> {
     const signal = this.activeTurn?.signal
-    if (!this.userQuestions || signal?.aborted) {
+    const form: ElicitationFormRequest = {
+      message: request.message,
+      mode: request.mode,
+      requestedSchema: request.requestedSchema as ElicitationFormRequest['requestedSchema'],
+    }
+    const plan = planElicitationQuestions(form)
+    const debug = this.config.debugElicitation === true
+    for (const note of plan.notes) this.logger?.info?.(`[antigravity] elicitation schema note: ${note}`)
+    if (debug) {
+      this.logger?.info?.(`[antigravity] elicitation request: ${JSON.stringify({
+        message: request.message,
+        mode: request.mode,
+        questions: plan.questions,
+      })}`)
+    }
+
+    const record = (options: {
+      content?: Record<string, unknown>
+      declined?: boolean
+      reason?: string
+      issues?: readonly string[]
+    }) => this.emitQuestionRecord(request.message, plan, options)
+
+    if (!this.userQuestions) {
+      record({ declined: true, reason: 'no DSH user-questions service in this composition' })
       return { action: 'decline' }
     }
-    const schemaProps = (request.requestedSchema?.properties ?? {}) as Record<
-      string,
-      { type?: string; description?: string; enum?: unknown[] }
-    >
-    const propEntries = Object.entries(schemaProps)
-    const questions = propEntries.length > 0
-      ? propEntries.map(([key, prop]) => ({
-          id: key,
-          question: prop.description || `${request.message} (${key})`,
-          detail: request.message,
-          ...(Array.isArray(prop.enum)
-            ? { options: prop.enum.map(v => ({ label: String(v) })) }
-            : prop.type === 'boolean'
-              ? { options: [{ label: 'true' }, { label: 'false' }] }
-              : {}),
-        }))
-      : [{ id: 'response', question: request.message }]
+    if (signal?.aborted) {
+      record({ declined: true, reason: 'the turn was cancelled before the user was asked' })
+      return { action: 'decline' }
+    }
 
     try {
-      const result = await this.userQuestions.ask({
-        agent: this.agent,
-        questions,
-        signal,
-      })
+      const result = await this.userQuestions.ask({ agent: this.agent, questions: plan.questions, signal })
       if (!result?.answers || signal?.aborted) {
+        record({ declined: true, reason: signal?.aborted ? 'cancelled while waiting for the answer' : 'no answer returned' })
         return { action: 'decline' }
       }
-      const content: Record<string, unknown> = {}
-      for (const [key, rawValue] of Object.entries(result.answers)) {
-        const schemaProp = schemaProps[key]
-        const strVal = Array.isArray(rawValue) ? rawValue[0] : rawValue
-        if (schemaProp?.type === 'boolean') {
-          content[key] = strVal === 'true'
-        } else if (schemaProp?.type === 'number' || schemaProp?.type === 'integer') {
-          const parsed = Number(strVal)
-          content[key] = Number.isFinite(parsed) ? parsed : strVal
-        } else {
-          content[key] = strVal
-        }
+
+      const { content, issues } = buildElicitationContent(plan, result.answers)
+      for (const issue of issues) this.logger?.warn?.(`[antigravity] elicitation answer not fully representable: ${issue}`)
+      if (debug) {
+        this.logger?.info?.(`[antigravity] elicitation answer → ACP: ${JSON.stringify(summarizeElicitation(request.message, plan, content))}`)
       }
+      // Every question skipped: agy treats a decline as "could not ask", which is
+      // more accurate than an accept with an empty form.
+      if (Object.keys(content).length === 0) {
+        record({ declined: true, reason: 'every question was skipped', issues })
+        return { action: 'decline' }
+      }
+      record({ content, issues })
       return { action: 'accept', content }
-    } catch {
+    } catch (error) {
+      // A subagent-owned caller (DSH `DELEGATED_CALLER`) and a cancelled turn
+      // both land here; record the reason so a silent decline is diagnosable.
+      const reason = error instanceof Error ? error.message : String(error)
+      this.logger?.warn?.(`[antigravity] elicitation could not reach the user: ${reason}`)
+      record({ declined: true, reason })
       return { action: 'decline' }
     }
+  }
+
+  /**
+   * Write the round trip into the conversation timeline: what agy asked, which
+   * options it offered, and the exact `content` returned over ACP. Without it
+   * "the answers vanished somewhere" was impossible to check.
+   */
+  private emitQuestionRecord(
+    message: string,
+    plan: ReturnType<typeof planElicitationQuestions>,
+    options: {
+      content?: Record<string, unknown>
+      declined?: boolean
+      reason?: string
+      issues?: readonly string[]
+    },
+  ): void {
+    const session = this.agent?.session
+    if (!session) return
+    const position = currentStep(session) ?? { turn: this.turnCounter, step: 1 }
+    const content = options.content ?? {}
+    const questions = plan.questions.map(question => {
+      const otherKey = plan.freeFormKey.get(question.id)
+      const answered = Object.hasOwn(content, question.id) || (otherKey !== undefined && Object.hasOwn(content, otherKey))
+      return {
+        id: question.id,
+        question: question.question,
+        options: question.options?.map(option => option.label) ?? [],
+        ...(question.multiSelect ? { multiSelect: true } : {}),
+        answered,
+      }
+    })
+    emitPluginRecord(session, PLUGIN_RECORD_TYPES.question, {
+      turn: position.turn,
+      step: position.step,
+      at: Date.now(),
+      ...(message.trim() ? { message } : {}),
+      questions,
+      ...(Object.keys(content).length > 0 ? { content } : {}),
+      declined: options.declined === true,
+      ...(options.reason ? { reason: options.reason } : {}),
+      ...(options.issues && options.issues.length > 0 ? { issues: options.issues } : {}),
+      updatedAt: Date.now(),
+    })
   }
 
   private assertConnected(): AcpProcess {
@@ -603,15 +685,24 @@ export class NativeAcpSession {
         if (promptSeq === turn.latestPromptSeq) {
           turn.lastStopReason = result.stopReason
           if (result.usage) {
+            // ACP `Usage` is documented as session-CUMULATIVE ("Total input
+            // tokens across all turns", "Total cache read tokens"), not the
+            // prompt size of one request. DSH prices context pressure as
+            // input + cache-read + cache-write, so forwarding those totals
+            // pegs the context meter at 100% (millions of tokens against a
+            // 1M window) on sessions that are nowhere near full. Publish the
+            // occupancy agy itself reports via `usage_update` (used/size) —
+            // the only figure that means "tokens currently in the window" —
+            // and never forward the cumulative cache totals as prompt usage.
+            const window = this.usageSnapshot.size > 0 ? this.usageSnapshot.size : this.contextWindow
+            const reported = this.usageSnapshot.used > 0
+              ? this.usageSnapshot.used
+              : (result.usage.inputTokens ?? 0)
+            const occupancy = Math.min(Math.max(0, Math.round(reported)), window > 0 ? window : 1_048_576)
             turn.finalUsage = {
-              inputTokens: result.usage.inputTokens ?? 0,
-              outputTokens: result.usage.outputTokens ?? 0,
-              ...(result.usage.cachedReadTokens !== undefined
-                ? { cacheReadTokens: result.usage.cachedReadTokens }
-                : {}),
-              totalTokens:
-                result.usage.totalTokens
-                ?? (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0),
+              inputTokens: occupancy,
+              outputTokens: 0,
+              totalTokens: occupancy,
             }
           }
         }

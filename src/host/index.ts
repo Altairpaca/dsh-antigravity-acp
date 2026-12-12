@@ -36,6 +36,8 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
   const store = await BindingStore.open(ctx as unknown as Record<string, unknown>)
   const gatewayRegistry = new McpGatewayRegistry()
   let slashBridge: SlashCommandBridge | undefined
+  /** Set right after registration; a background probe may resolve before this line runs. */
+  let reannounceModels: (() => void) | undefined
 
   try {
     const adapter = new AntigravityAdapter(
@@ -45,6 +47,10 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
       {
         hooks: {
           onAvailableCommandsUpdate: cmds => slashBridge?.syncAvailableCommands(cmds),
+          // A background probe (prompt activity, picker revalidation) must leave
+          // DSH's cached model list behind too, otherwise the picker keeps
+          // showing an older catalogue until someone presses Refresh.
+          onModelsUpdated: () => reannounceModels?.(),
           createBridges: async ({ agent, config: snap }) => {
             const bridges: SessionBridgeLike[] = []
             const host = ctx as unknown as AdapterContextLike
@@ -110,6 +116,16 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
       llm: { registerAdapter(providers: string[], adapter: AntigravityAdapter): { replace(providers: string[]): void } }
     }).llm
     const registration = llm.registerAdapter([PROVIDER_ID], adapter)
+    // Re-committing the same route set is how DSH is told the advertised models
+    // changed; `replace` is atomic and cannot leave the registry half-updated.
+    // It never touches a conversation's recorded selection.
+    reannounceModels = () => {
+      try {
+        registration.replace([PROVIDER_ID])
+      } catch {
+        // Registration already disposed (plugin teardown): nothing to announce.
+      }
+    }
 
     slashBridge = new SlashCommandBridge({
       commands: (ctx as unknown as { get?(s: string): unknown }).get?.('commands') as CommandRuntimeLike | undefined,

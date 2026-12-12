@@ -222,7 +222,8 @@ export function createFakeContext(options: {
   runtime?: SubprocessRuntimeLike
   webServerHost?: string
   approvalOutcome?: 'allowed-once' | 'rejected' | 'unavailable'
-  userQuestionAnswer?: Record<string, unknown>
+  /** Either DSH's real answer batch (`[{id, selected[], custom?}]`) or a legacy `{id: value}` record. */
+  userQuestionAnswer?: unknown
   /** Installed as `ctx.permissionPresets` (DSH permission-sync tests). */
   permissionPresets?: FakePermissionPresets
   /** Installed as `ctx.llm` (settings `GET /models` tests). */
@@ -252,7 +253,11 @@ export function createFakeContext(options: {
     async ask(req: any) {
       userQuestions.requests.push(req)
       return {
-        answers: options.userQuestionAnswer ?? { env: 'staging', confirm: 'true' },
+        // Mirror DSH's real `AskUserQuestionAnswer`: an ordered batch, one item per question.
+        answers: options.userQuestionAnswer ?? [
+          { id: 'env', selected: ['staging'] },
+          { id: 'confirm', selected: ['true'] },
+        ],
       }
     },
   }

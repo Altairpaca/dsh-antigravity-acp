@@ -8,6 +8,7 @@ export const PLUGIN_RECORD_TYPES = {
   plan: 'plugin:antigravity/plan',
   subagent: 'plugin:antigravity/subagent',
   command: 'plugin:antigravity/command',
+  question: 'plugin:antigravity/question',
 } as const
 
 export type PluginRecordKind = (typeof PLUGIN_RECORD_TYPES)[keyof typeof PLUGIN_RECORD_TYPES]

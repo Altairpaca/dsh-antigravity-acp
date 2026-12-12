@@ -271,6 +271,21 @@
     "quotaPoolHint": "每个额度池各自计算 5 小时与每周额度，一个池耗尽不影响另一个。",
     "quotaGrid5h": "5 小时",
     "quotaGridWeekly": "每周",
-    "quotaNoWindows": "该池没有返回窗口。"
+    "quotaNoWindows": "该池没有返回窗口。",
+    "agyCtxAria": "agy 上下文已用 {percent}%",
+    "agyCtxTitle": "agy 上下文",
+    "agyCtxMessages": "对话",
+    "agyCtxTools": "工具",
+    "agyCtxSystem": "系统提示",
+    "agyCtxBuiltin": "agy 内置上下文",
+    "agyCtxWindow": "{model} · 窗口 {size}",
+    "agyCtxHint": "总量是 agy 自己上报的窗口占用；分项按 agy 口径拆分，加和等于总量。",
+    "debugElicitation": "记录 ACP 问答往返",
+    "debugElicitationHint": "agy 提问时，把解析出的问题、它提供的选项、以及回传给 agy 的表单内容写进宿主日志。仅用于诊断，不改变问法。",
+    "questionTitle": "AGY 提问",
+    "questionOptions": "个选项",
+    "questionContent": "通过 ACP 回传给 agy 的 content",
+    "questionDeclined": "未回传给 agy",
+    "questionIssues": "ACP schema 无法表达的作答"
   }
 }

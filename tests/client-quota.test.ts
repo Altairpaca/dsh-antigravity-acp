@@ -42,6 +42,10 @@ interface Fixture {
   respond(body: unknown): void
   fail(status: number): void
   setProvider(next: string | undefined): Promise<void>
+  /** Flip the visible conversation's Host running flag (turn streaming). */
+  setRunning(next: boolean): Promise<void>
+  /** Fire a `visibilitychange` on the document, as a returning tab would. */
+  emitVisibility(): Promise<void>
 }
 
 /**
@@ -100,7 +104,10 @@ async function fixture(context: TestContext, startup: {
   provider?: string
 } = {}): Promise<Fixture> {
   // A real origin matters: the plugin resolves routes against document.baseURI.
-  const dom = new JSDOM('<div id="root"></div>', { url: 'http://127.0.0.1:3080/' })
+  // `pretendToBeVisual` makes jsdom report `document.visibilityState === 'visible'`,
+  // which is what a real browser reports; without it jsdom says 'prerender' and
+  // the card's visibility-triggered re-read would look broken in tests only.
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://127.0.0.1:3080/', pretendToBeVisual: true })
   const { document } = dom.window
   const globals = { document, window: dom.window, IS_REACT_ACT_ENVIRONMENT: true }
   const originals = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -126,15 +133,18 @@ async function fixture(context: TestContext, startup: {
   // A minimal `sessions` service: one session (or none) retained by mainView,
   // plus the modelSelection projection the scope gate reads.
   let provider = startup.provider
+  let running = false
   const sessionListeners = new Set<() => void>()
   const modelListeners = new Set<() => void>()
   const SESSION_ID = 'sess-1'
   // Stable identities, exactly as the real snapshot stores guarantee: a fresh
   // object per getSnapshot() would make useSyncExternalStore re-render forever.
-  let listSnapshot: { byId: Record<string, { retainedBy: { mainView: number } }> } = buildList()
+  let listSnapshot: { byId: Record<string, { retainedBy: { mainView: number }, running: boolean }> } = buildList()
   let modelSnapshot: { next: { provider: string } | null, lastUsed: null } | null = buildModel()
   function buildList() {
-    return provider === undefined ? { byId: {} } : { byId: { [SESSION_ID]: { retainedBy: { mainView: 1 } } } }
+    return provider === undefined
+      ? { byId: {} }
+      : { byId: { [SESSION_ID]: { retainedBy: { mainView: 1 }, running } } }
   }
   function buildModel() {
     return provider === undefined ? null : { next: { provider }, lastUsed: null }
@@ -243,6 +253,19 @@ async function fixture(context: TestContext, startup: {
       for (const listener of modelListeners) listener()
     })
   }
+  const setRunning = async (next: boolean) => {
+    running = next
+    listSnapshot = buildList()
+    await act(async () => {
+      for (const listener of sessionListeners) listener()
+    })
+  }
+  const emitVisibility = async () => {
+    await act(async () => {
+      document.dispatchEvent(new dom.window.Event('visibilitychange'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+  }
 
   const query = (selector: string) => document.querySelector<HTMLElement>(selector)
   async function render(slot: string, props: Record<string, unknown> = {}) {
@@ -260,6 +283,8 @@ async function fixture(context: TestContext, startup: {
     get(selector) { const element = query(selector); assert.ok(element, `missing ${selector}`); return element },
     text: () => document.getElementById('root')?.textContent ?? '',
     setProvider,
+    setRunning,
+    emitVisibility,
     respond(body) { pending.push({ body }) },
     fail(status) { pending.push({ status }) },
   }
@@ -505,4 +530,54 @@ test('the master toggle still wins over the scope', async t => {
   await f.render(footerKey)
   assert.equal(f.text(), '', 'an OFF toggle hides the card regardless of scope')
   assert.deepEqual(f.requests, [])
+})
+
+test('the panel keeps the shared three-row window unit with a full-width bar', async t => {
+  // The sidebar CARD keeps its original compact two-column layout; only the
+  // opened panel adopts the stacked window unit. This pins that split so the
+  // two surfaces cannot silently drift back together.
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
+  await f.render(panelKey)
+  const style = f.document.defaultView!.getComputedStyle
+
+  assert.equal(f.document.querySelectorAll('.agy-quota-cell .agy-quota-window-head').length, 4,
+    'one shared window head per cell')
+  assert.equal(f.document.querySelectorAll('.agy-quota-cell .agy-quota-window-value').length, 4)
+
+  const bars = Array.from(f.document.querySelectorAll('.agy-quota-cell .agy-usage-bar'))
+  assert.equal(bars.length, 4)
+  for (const bar of bars) {
+    assert.equal(style(bar).width, '100%', 'the bar is not capped at a fixed short width')
+    assert.equal(style(bar).maxWidth || 'none', 'none')
+  }
+  assert.equal(f.document.querySelectorAll('.agy-quota-cell-bar').length, 0,
+    'the short-bar wrapper is gone')
+})
+
+test('the card re-reads the Host cache without a page reload', async t => {
+  // The complaint this pins: the sidebar card kept its mount-time snapshot
+  // until the browser was reloaded, while the Host already held fresher data.
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
+  await f.render(footerKey)
+  const reads = () => f.requests.filter(url => url.endsWith('usage-status')).length
+  const before = reads()
+  assert.ok(before >= 1, 'the first load reads the cached status')
+
+  // A returning tab re-reads immediately (a cheap GET, never an agy probe).
+  await f.emitVisibility()
+  assert.equal(reads(), before + 1)
+  assert.equal(f.requests.filter(url => url.endsWith('usage-refresh')).length, 0,
+    'visibility alone must not spawn an agy probe')
+})
+
+test('a finished turn asks the Host for a fresh probe', async t => {
+  const f = await fixture(t, { showSidebarQuota: true, provider: 'antigravity' })
+  await f.render(footerKey)
+  const probes = () => f.requests.filter(url => url.endsWith('usage-refresh')).length
+
+  // Nothing happens while the turn streams or before any turn ran.
+  await f.setRunning(true)
+  assert.equal(probes(), 0)
+  await f.setRunning(false)
+  assert.equal(probes(), 1, 'the settled turn refreshes the cached quota')
 })

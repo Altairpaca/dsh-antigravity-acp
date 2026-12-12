@@ -352,7 +352,74 @@ async function handlePrompt(id: string | number, params: Record<string, unknown>
     return
   }
 
-  // Elicitation roundtrip test
+  // Elicitation roundtrip test: the REAL agy 1.5.27 `ask_question` form. Every
+  // question is one `q<N>` property plus a `q<N>_other` free-text companion, and
+  // the choices are `oneOf: [{const, title}]` — not `enum`. Captured verbatim
+  // from `agy acp` so the mapping is tested against the shape agy actually sends.
+  if (text.includes('[ELICIT_AGY]')) {
+    const answer = (await requestClient('elicitation/create', {
+      sessionId,
+      toolCallId: 'call_mock_ask_question',
+      mode: 'form',
+      message: 'The agent has 3 questions.',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          q1: {
+            type: 'string',
+            title: '这个仓库计划使用什么技术栈？',
+            oneOf: [
+              { const: '1', title: '(Recommended) TypeScript / Node.js' },
+              { const: '2', title: 'Python' },
+              { const: '3', title: 'Go' },
+              { const: '4', title: 'Rust' },
+            ],
+          },
+          q1_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: 这个仓库计划使用什么技术栈？',
+          },
+          q2: {
+            type: 'string',
+            title: '是否需要同时编写测试？',
+            oneOf: [
+              { const: '1', title: '(Recommended) 是，编写单元测试' },
+              { const: '2', title: '是，编写单元测试与集成测试' },
+              { const: '3', title: '暂不编写测试' },
+            ],
+          },
+          q2_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: 是否需要同时编写测试？',
+          },
+          q3: {
+            type: 'string',
+            title: '确认需求后，是否现在就开始修改代码？',
+            oneOf: [
+              { const: '1', title: '(Recommended) 先给出方案，确认后再动手改代码' },
+              { const: '2', title: '回答后立即开始修改代码' },
+              { const: '3', title: '仅做分析/设计，暂不修改代码' },
+            ],
+          },
+          q3_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: 确认需求后，是否现在就开始修改代码？',
+          },
+        },
+      },
+    })) as Record<string, unknown>
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `ELICIT_RESULT:${JSON.stringify(answer)}` },
+    })
+    respond(id, { stopReason: 'end_turn' })
+    return
+  }
+
+  // Legacy/foreign form shape: plain `description` + `enum`/`boolean` properties.
   if (text.includes('[ELICIT]')) {
     const answer = (await requestClient('elicitation/create', {
       sessionId,
@@ -437,6 +504,77 @@ async function handlePrompt(id: string | number, params: Record<string, unknown>
     return
   }
 
+  // agy keeps its step list through the ACP tool `update_steps`, not through
+  // ACP `plan`: every announcement is a NEW tool call carrying the WHOLE list as
+  // `{steps: [{status, title}]}` with statuses `done`/`in_progress`/`pending`.
+  // A real session sends the same call once `in_progress` and once `completed`
+  // with the identical payload, and the completed update carries no `name`.
+  if (text.includes('[UPDATE_STEPS]')) {
+    const step = (status: string, title: string) => ({ status, title })
+    const initial = [
+      step('done', 'Read the ACP logs'),
+      step('done', 'Map update_steps to plan entries'),
+      step('in_progress', 'Write the native todo mirror'),
+      step('pending', 'Add regression tests'),
+      step('pending', 'Run typecheck and tests'),
+      step('pending', 'Ship the release'),
+    ]
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_steps_1',
+      name: 'update_steps',
+      title: 'Run update_steps',
+      kind: 'other',
+      status: 'in_progress',
+      rawInput: { steps: initial },
+    })
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_steps_1',
+      status: 'completed',
+    })
+    const progressed = [
+      step('done', 'Read the ACP logs'),
+      step('done', 'Map update_steps to plan entries'),
+      step('done', 'Write the native todo mirror'),
+      step('in_progress', 'Add regression tests'),
+      step('pending', 'Run typecheck and tests'),
+      step('pending', 'Ship the release'),
+    ]
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_steps_2',
+      name: 'update_steps',
+      title: 'Run update_steps',
+      kind: 'other',
+      status: 'in_progress',
+      rawInput: { steps: progressed },
+    })
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_steps_2',
+      status: 'completed',
+      rawInput: { steps: progressed },
+    })
+    // Wire-name variants must still be recognised, and an empty list clears the
+    // native list (todo/write is a whole-list replacement).
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_steps_3',
+      name: 'mcp__antigravity__update_steps',
+      title: 'update-steps',
+      kind: 'other',
+      status: 'in_progress',
+      rawInput: { steps: [] },
+    })
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Steps synced.' },
+    })
+    respond(id, { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 } })
+    return
+  }
+
   // Rich multi-segment prompt: thought -> text1 -> tool(with diff) -> plan -> text2 -> usage + title
   if (text.includes('[RICH]')) {
     notifyUpdate(sessionId, {
@@ -494,6 +632,51 @@ async function handlePrompt(id: string | number, params: Record<string, unknown>
     respond(id, {
       stopReason: 'end_turn',
       usage: { inputTokens: 312, outputTokens: 200, totalTokens: 512 },
+    })
+    return
+  }
+
+  // Aggregate usage: PromptResponse.usage carries agy's session-cumulative
+  // token totals (including multi-million cache reads across internal calls),
+  // while usage_update announces the true window occupancy.
+  if (text.includes('[USAGE_AGGREGATE]')) {
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Aggregate usage turn.' },
+    })
+    session.usedTokens = 5_000
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'usage_update',
+      used: session.usedTokens,
+      size: session.contextWindow,
+    })
+    respond(id, {
+      stopReason: 'end_turn',
+      usage: {
+        inputTokens: 900,
+        outputTokens: 100,
+        totalTokens: 1_000_000,
+        cachedReadTokens: 7_000_000,
+        cachedWriteTokens: 12_000,
+      },
+    })
+    return
+  }
+
+  // Same cumulative totals, but agy never sent usage_update this turn.
+  if (text.includes('[USAGE_NO_UPDATE]')) {
+    notifyUpdate(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'No usage_update turn.' },
+    })
+    respond(id, {
+      stopReason: 'end_turn',
+      usage: {
+        inputTokens: 4_200_000,
+        outputTokens: 100,
+        totalTokens: 4_200_100,
+        cachedReadTokens: 3_000_000,
+      },
     })
     return
   }

@@ -271,6 +271,21 @@
     "quotaPoolHint": "Each pool tracks its own 5-hour and weekly limit; exhausting one does not affect the other.",
     "quotaGrid5h": "5 hours",
     "quotaGridWeekly": "Weekly",
-    "quotaNoWindows": "This pool returned no windows."
+    "quotaNoWindows": "This pool returned no windows.",
+    "agyCtxAria": "agy context {percent}% used",
+    "agyCtxTitle": "agy context",
+    "agyCtxMessages": "Conversation",
+    "agyCtxTools": "Tools",
+    "agyCtxSystem": "System prompt",
+    "agyCtxBuiltin": "agy built-in",
+    "agyCtxWindow": "{model} · {size} window",
+    "agyCtxHint": "The total is agy's own window occupancy; the parts are split on agy's terms and sum to it.",
+    "debugElicitation": "Log ACP question round trips",
+    "debugElicitationHint": "When agy asks a question, write the derived questions, the options it offered, and the exact form content returned over ACP to the host log. Diagnostic only — it never changes which questions are asked.",
+    "questionTitle": "AGY asked",
+    "questionOptions": "options",
+    "questionContent": "Content returned to agy over ACP",
+    "questionDeclined": "Not returned to agy",
+    "questionIssues": "Not representable in the ACP schema"
   }
 }

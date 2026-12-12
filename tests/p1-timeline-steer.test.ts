@@ -79,7 +79,8 @@ describe('P1: Native timeline cards, real Session v4 plugin records, lossless mi
       assert.equal(finalTool.beforeBlock, 2)
       assert.equal((finalTool.diff as Record<string, unknown>)?.newText, 'const x = 2')
 
-      assert.equal(planRecords.length, 1)
+      // Planning has ONE surface (the native todo list): no private plan record.
+      assert.equal(planRecords.length, 0)
       const todoEvents = events.filter(e => e.type === 'todo/write')
       assert.equal(todoEvents.length, 1)
       assert.equal((todoEvents[0]!.data as { todos: unknown[] }).todos.length, 2)

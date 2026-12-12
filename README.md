@@ -80,8 +80,11 @@ The Team bridge uses loopback HTTP directly if the official `agy acp` advertises
 
 - **Native-style tool timeline**: Chat shows compact ACP tool rows in first-observed order. Progress and results update the same row. Expand it to see reported commands, code, MCP input/output, or file diffs. DSH does not rerun these tools.
 - **Inline agent loop**: With the matching [DSH Chat compatibility build](compat/README.md), the main conversation interleaves reasoning, messages, and ACP tool calls. Reasoning within one interval shares a native disclosure, and known tools use the native DSH tool renderer. Without that Chat build, or for older records without block coordinates, tool rows keep their ordinary positions; no separate activity view is shown.
+- **Provider-true context meter**: In Antigravity conversations the composer's context meter reports the occupancy AGY itself reports, clamped to AGY's window, instead of DSH's own estimate. Its parts — conversation, tools, system prompt, and AGY's built-in context — always add up to that total, and DSH's native meter yields to it for these conversations only.
+- **Native step list**: AGY's `update_steps` tool calls and ACP plan updates drive DSH's native steps/todo list directly. No second plan card is drawn in the transcript, so a plan is never rendered twice.
+- **Live quota and model catalogue**: Entering or switching an Antigravity conversation, switching models, and finishing a turn refresh the Host's cached catalogue and quota. The sidebar quota card re-reads that cache every few seconds (hidden tabs are skipped) instead of waiting for a page reload.
 - **Steering and soft cancel**: Send human guidance during a turn or cancel through ACP without stopping the subprocess.
-- **ACP session features**: Use mode changes, usage and title updates, native questions, session fork/list/load, additional directories, embedded context, and supported slash commands such as `/agy-compact`.
+- **ACP session features**: Use mode changes, usage and title updates, native questions (AGY's `ask_question` is answered through DSH's own question card), session fork/list/load, additional directories, embedded context, and supported slash commands such as `/agy-compact`.
 - **Native DSH delegation**: Run Antigravity as a continuable DSH subagent through the native model allowlist, with optional access to the existing Team board.
 - **Optional reverse delegation**: Give AGY selected DSH routes through the separate AGY → DSH role bridge.
 - **Pre-Session Prompt Append & Read-Only-by-Default MCP Gateway**:

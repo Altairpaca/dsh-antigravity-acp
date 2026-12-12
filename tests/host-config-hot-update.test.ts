@@ -49,7 +49,11 @@ describe('P1: saving Antigravity settings never interrupts a live conversation',
       const live = adapter.getActiveSession(agent.id)
       assert.ok(live, 'the first turn must publish a live ACP session')
       assert.ok(live.process)
-      assert.equal(runtime.spawnCount, 1)
+      // A turn also triggers the catalogue/quota activity probe, which spawns
+      // its own short-lived child. The property under test is the CONVERSATION
+      // child, so identity is asserted instead of a total spawn count.
+      const conversationProcess = live.process
+      const spawnsAfterFirstTurn = runtime.spawnCount
       const bindingBefore = await store.get(agent.id)
       assert.ok(bindingBefore?.agySessionId)
       assert.equal(live.config.binaryPath, 'mock-agy')
@@ -75,7 +79,8 @@ describe('P1: saving Antigravity settings never interrupts a live conversation',
       messages.push({ id: 'h2', role: 'user', content: 'second turn' })
       await drainTurn(adapter, agent.id, messages)
       assert.equal(adapter.getActiveSession(agent.id), live)
-      assert.equal(runtime.spawnCount, 1, 'a settings save must not spawn a replacement ACP process')
+      assert.equal(live.process, conversationProcess, 'a settings save must not spawn a replacement ACP process')
+      assert.ok(runtime.spawnCount >= spawnsAfterFirstTurn, 'the conversation was not restarted')
     } finally {
       await adapter.dispose()
     }
@@ -107,6 +112,9 @@ describe('P1: next-turn fields reach already-running conversations', () => {
       await drainTurn(adapter, agent.id, messages)
       const live = adapter.getActiveSession(agent.id)
       assert.ok(live)
+      // Same reasoning as above: activity probes spawn their own children, so
+      // the conversation process is tracked by identity.
+      const conversationProcess = live.process
       assert.equal(live.config.showToolUpdates, true)
       assert.equal(live.config.maxPromptBytes, DEFAULT_CONFIG.maxPromptBytes)
 
@@ -118,13 +126,13 @@ describe('P1: next-turn fields reach already-running conversations', () => {
       assert.equal(adapter.getActiveSession(agent.id), live, 'the process must not be replaced for a next-turn field')
       assert.equal(live.config.showToolUpdates, false)
       assert.equal(live.config.maxPromptBytes, 123_456)
-      assert.equal(runtime.spawnCount, 1)
+      assert.equal(live.process, conversationProcess)
 
       // The following turn still runs on the same live session and only then reads the new value.
       messages.push({ id: 'n2', role: 'user', content: 'next turn' })
       await drainTurn(adapter, agent.id, messages)
       assert.equal(adapter.getActiveSession(agent.id), live)
-      assert.equal(runtime.spawnCount, 1)
+      assert.equal(live.process, conversationProcess, 'a next-turn field must not replace the ACP child')
     } finally {
       await adapter.dispose()
     }

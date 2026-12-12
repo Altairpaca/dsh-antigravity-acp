@@ -189,8 +189,10 @@ describe('steer handoff from the native DSH team inbox', () => {
 
     const old = session.prompt('finish with usage')
     let part = await old.next()
-    // Context-window usage notifications can also stream before the response.
-    while (!part.done && !(part.value.type === 'usage' && part.value.usage.outputTokens > 0)) part = await old.next()
+    // Context-window usage notifications can also stream before the response;
+    // the settled turn's final sample is the usage chunk that arrives once the
+    // ACP RPC has resolved (steerTurnToken is cleared at settlement).
+    while (!part.done && !(part.value.type === 'usage' && session.steerTurnToken === undefined)) part = await old.next()
     assert.equal(part.value?.type, 'usage')
     assert.equal(session.steerTurnToken, undefined, 'settled ACP RPC is no longer steerable even before the stream ends')
     const message = teamMessage('during-final-usage')

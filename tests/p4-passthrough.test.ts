@@ -369,7 +369,11 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
       slots: scopedSlots,
       get uiConversation() { throw new Error('cannot get property "uiConversation" without inject') },
       inject: (deps: string[], perform: (context: unknown) => void) => {
-        assert.deepEqual(Array.from(deps), ['uiConversation'])
+        // The plugin installs one optional-scope hook per service it reads
+        // (`sessions` for the freshness triggers, `uiConversation` for the
+        // timeline nodes). Both are legitimate; what matters is that the
+        // timeline registration happens inside the uiConversation scope.
+        assert.deepEqual(Array.from(deps), deps[0] === 'sessions' ? ['sessions'] : ['uiConversation'])
         perform({
           slots: scopedSlots,
           sessions: {},
@@ -387,7 +391,7 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
     assert.deepEqual(registeredLocales, ['antigravity.ui'])
     assert.deepEqual(
       registeredEvents.map(e => e.kind),
-      ['antigravity/tool-call', 'antigravity/plan', 'antigravity/subagent', 'antigravity/command'],
+      ['antigravity/tool-call', 'antigravity/subagent', 'antigravity/command', 'antigravity/question'],
     )
 
     const chatSlotKeys = registeredSlots
@@ -395,9 +399,9 @@ describe('P4: Pre-session prompt append passthrough, read-only-by-default MCP ga
       .map(s => s.key)
     assert.deepEqual(chatSlotKeys, [
       'antigravity/tool-call',
-      'antigravity/plan',
       'antigravity/subagent',
       'antigravity/command',
+      'antigravity/question',
       'antigravity/failed-reasoning',
     ])
     assert.ok(!registeredSlots.some(s => s.name === 'conversation.hero.options'), 'session editor is owned by settings, not duplicated in the composer')
