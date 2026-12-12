@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react'
 import { ACP_MODES, type AcpMode } from '../shared/constants.ts'
 import type {
   AntigravityModelInfo,
+  CliAuthStatus,
+  CliBinaryStatus,
+  CliInstallStage,
+  CliInstallStatus,
+  CliLoginPhase,
+  CliLoginStatus,
+  CliPlatformStatus,
+  CliReleaseStatus,
+  CliStatusPayload,
   DshProviderModels,
   EffectivePermission,
   PermissionApproval,
@@ -26,8 +35,22 @@ export function isMode(value: unknown): value is AcpMode {
 export async function request(path: string, options?: RequestInit): Promise<unknown> {
   const url = new URL(`plugins/antigravity/${path}`, document.baseURI)
   const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin', ...options })
-  if (!response.ok) throw new HttpError(response.status)
+  if (!response.ok) throw new HttpError(response.status, await errorCodeOf(response))
   return response.json()
+}
+
+/**
+ * The Host answers a refused CLI operation with `{ error: "CLI_..." }`.
+ *
+ * Reading that body is best-effort: a proxy or an older Host may return an
+ * empty/non-JSON body, in which case the HTTP status is all we get.
+ */
+async function errorCodeOf(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json()
+    if (record(body) && typeof body.error === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(body.error)) return body.error
+  } catch { /* the body may be empty or not JSON */ }
+  return null
 }
 
 export function post(path: string, body: object, signal?: AbortSignal): Promise<unknown> {
@@ -41,10 +64,13 @@ export class HttpError extends Error {
   // TypeScript loader (`node --test tests/*.test.ts`) cannot erase those, and
   // this module is imported directly by the client tests.
   readonly status: number
+  /** Machine-readable error code from the Host body, when it sent one. */
+  readonly code: string | null
 
-  constructor(status: number) {
+  constructor(status: number, code: string | null = null) {
     super(`HTTP ${status}`)
     this.status = status
+    this.code = code
   }
 }
 
@@ -277,4 +303,165 @@ export function decodeUsageQuota(v: unknown): UsageQuotaStatus {
     description: v.description,
     groups: v.groups,
   }
+}
+
+/**
+ * Antigravity CLI lifecycle, as the Settings card sees it.
+ *
+ * `agy` is the official Antigravity executable: the card reports what the Host
+ * observed, asks it to install/update from the official release, and mirrors the
+ * `agy login --no-browser` flow. Token material never crosses this layer — the
+ * Host only forwards the sign-in URL and the redacted status.
+ */
+export const cliInstallStages: readonly CliInstallStage[] = [
+  'idle', 'checking', 'downloading', 'verifying', 'extracting', 'installing', 'done', 'failed',
+]
+export const cliLoginPhases: readonly CliLoginPhase[] = [
+  'idle', 'starting', 'waiting-code', 'submitting', 'verifying', 'succeeded', 'failed', 'cancelled',
+]
+
+function isByteCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
+}
+function isNullableText(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && value.length <= 4096)
+}
+function cliErrorCode(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(value) ? value : null
+}
+
+function decodeCliBinary(v: unknown): CliBinaryStatus {
+  if (!record(v) || typeof v.configured !== 'string' || typeof v.available !== 'boolean'
+    || !isNullableText(v.path) || !isNullableText(v.version) || !isNullableText(v.errorCode)) {
+    throw new Error('Invalid CLI binary status')
+  }
+  return {
+    configured: v.configured,
+    path: v.path,
+    available: v.available,
+    version: v.version === '' ? null : v.version,
+    errorCode: cliErrorCode(v.errorCode),
+  }
+}
+
+function decodeCliRelease(v: unknown): CliReleaseStatus {
+  if (!record(v) || !isNullableText(v.latestVersion) || !(v.updateAvailable === null || typeof v.updateAvailable === 'boolean')
+    || !isTimestamp(v.checkedAt) || !isNullableText(v.errorCode)) {
+    throw new Error('Invalid CLI release status')
+  }
+  return {
+    latestVersion: v.latestVersion === '' ? null : v.latestVersion,
+    updateAvailable: v.updateAvailable,
+    checkedAt: v.checkedAt,
+    errorCode: cliErrorCode(v.errorCode),
+  }
+}
+
+function decodeCliPlatform(v: unknown): CliPlatformStatus {
+  if (!record(v) || !isNullableText(v.id) || typeof v.installable !== 'boolean' || typeof v.targetPath !== 'string') {
+    throw new Error('Invalid CLI platform status')
+  }
+  return { id: v.id, installable: v.installable, targetPath: v.targetPath }
+}
+
+function decodeCliAuth(v: unknown): CliAuthStatus {
+  if (!record(v) || typeof v.available !== 'boolean' || !(v.signedIn === null || typeof v.signedIn === 'boolean')
+    || !isNullableText(v.account) || !isNullableText(v.method) || !isTimestamp(v.checkedAt) || !isNullableText(v.errorCode)) {
+    throw new Error('Invalid CLI auth status')
+  }
+  return {
+    available: v.available,
+    signedIn: v.signedIn,
+    account: v.account,
+    method: v.method,
+    checkedAt: v.checkedAt,
+    errorCode: cliErrorCode(v.errorCode),
+  }
+}
+
+function decodeCliInstall(v: unknown): CliInstallStatus {
+  if (!record(v) || typeof v.active !== 'boolean' || !cliInstallStages.some(stage => stage === v.stage)
+    || !isTimestamp(v.startedAt) || !isTimestamp(v.finishedAt)
+    || !isNullableText(v.fromVersion) || !isNullableText(v.toVersion)
+    || !isByteCount(v.receivedBytes) || !(v.totalBytes === null || isByteCount(v.totalBytes))
+    || !isNullableText(v.errorCode) || !isNullableText(v.targetPath)) {
+    throw new Error('Invalid CLI install status')
+  }
+  return {
+    active: v.active,
+    stage: v.stage as CliInstallStage,
+    startedAt: v.startedAt,
+    finishedAt: v.finishedAt,
+    fromVersion: v.fromVersion,
+    toVersion: v.toVersion,
+    receivedBytes: v.receivedBytes,
+    totalBytes: v.totalBytes,
+    errorCode: cliErrorCode(v.errorCode),
+    targetPath: v.targetPath,
+  }
+}
+
+function decodeCliLogin(v: unknown): CliLoginStatus {
+  if (!record(v) || !cliLoginPhases.some(phase => phase === v.phase)
+    || !isNullableText(v.url) || !isTimestamp(v.startedAt) || !isTimestamp(v.finishedAt)
+    || !isNullableText(v.account) || !isNullableText(v.errorCode) || !isNullableText(v.message)) {
+    throw new Error('Invalid CLI login status')
+  }
+  return {
+    phase: v.phase as CliLoginPhase,
+    url: v.url,
+    startedAt: v.startedAt,
+    finishedAt: v.finishedAt,
+    account: v.account,
+    errorCode: cliErrorCode(v.errorCode),
+    message: v.message,
+  }
+}
+
+/** The whole connection card, as one strictly checked snapshot. */
+export function decodeCliStatus(v: unknown): CliStatusPayload {
+  if (!record(v)) throw new Error('Invalid CLI status')
+  return {
+    binary: decodeCliBinary(v.binary),
+    release: decodeCliRelease(v.release),
+    platform: decodeCliPlatform(v.platform),
+    auth: decodeCliAuth(v.auth),
+    install: decodeCliInstall(v.install),
+    login: decodeCliLogin(v.login),
+  }
+}
+
+export interface CliLoginSnapshot {
+  login: CliLoginStatus
+  auth: CliAuthStatus
+}
+
+function decodeCliInstallResponse(v: unknown): { install: CliInstallStatus } {
+  if (!record(v)) throw new Error('Invalid CLI install response')
+  return { install: decodeCliInstall(v.install) }
+}
+
+function decodeCliLoginResponse(v: unknown): CliLoginSnapshot {
+  if (!record(v)) throw new Error('Invalid CLI login response')
+  return { login: decodeCliLogin(v.login), auth: decodeCliAuth(v.auth) }
+}
+
+/** POST /cli-install: the Host starts (or refuses) an official-release update. */
+export async function startCliInstall(): Promise<{ install: CliInstallStatus }> {
+  return decodeCliInstallResponse(await post('cli-install', {}))
+}
+
+/** POST /cli-login-start: the Host runs `agy login --no-browser`. */
+export async function startCliLogin(): Promise<CliLoginSnapshot> {
+  return decodeCliLoginResponse(await post('cli-login-start', {}))
+}
+
+/** POST /cli-login-code: hand the printed authorization code back to agy. */
+export async function submitCliLoginCode(code: string): Promise<CliLoginSnapshot> {
+  return decodeCliLoginResponse(await post('cli-login-code', { code }))
+}
+
+/** POST /cli-login-cancel: stop the pending `agy login` process cleanly. */
+export async function cancelCliLogin(): Promise<CliLoginSnapshot> {
+  return decodeCliLoginResponse(await post('cli-login-cancel', {}))
 }

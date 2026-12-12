@@ -166,3 +166,72 @@ node --test tests/p1-settings.test.ts tests/p4-passthrough.test.ts
 
 Client tests run against built `lib/client.js` in jsdom. Real Web verification
 uses an isolated profile; do not restart or repoint the user's running profile.
+
+## Official CLI lifecycle (install / update / sign-in)
+
+Goal: a machine that has never installed Antigravity can obtain and sign in to
+the official `agy` CLI from **Settings → Antigravity ACP → Connection**, without
+leaving DSH and without the plugin ever handling OAuth material.
+
+### Compliance boundary (do not widen)
+
+- Only the unmodified official binary is executed: `agy --version`,
+  `agy login --status`, `agy login --no-browser`.
+- Never read or write `~/.gemini/antigravity-cli/antigravity-oauth-token`, the
+  OS keyring, or any OAuth endpoint; never extract, refresh, or forward a token.
+- Sign-in uses the CLI's own documented non-browser flow: the Host shows the URL
+  the CLI printed, the user's browser completes Google's page, the user pastes
+  the authorization code (or full callback URL) back, the Host writes it to the
+  same child's stdin, and then confirms the session with `agy login --status`.
+- Install/update reads the same release endpoint as the official
+  `https://antigravity.google/cli/install.sh`
+  (`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json`),
+  verifies the manifest `sha512`, stages the payload, and atomically renames it
+  into place. No `curl | bash`, no third-party mirror.
+
+### Host modules
+
+| module | responsibility |
+| --- | --- |
+| `cli-platform.ts` | official platform key, manifest URL, default/actual install target, version compare |
+| `cli-install.ts` | manifest fetch/validate, streamed download + sha512, `.tar.gz` member extract (`.exe` direct copy), atomic install |
+| `cli-probe.ts` | bounded `--version` / `login --status` capture and parsing |
+| `cli-login.ts` | one sign-in flow (`idle → starting → waiting-code → submitting → verifying → succeeded/failed/cancelled`) |
+| `cli-manager.ts` | status caching, single install job, login actions; wired in `index.ts` and disposed with the fiber |
+
+### HTTP endpoints (owner-authenticated, under `/plugins/antigravity`)
+
+| route | method | body | response |
+| --- | --- | --- | --- |
+| `/cli-status?fresh=1` | GET | — | `CliStatusPayload` (binary, release, platform, auth, install, login) |
+| `/cli-install` | POST | `{}` | `{ install: CliInstallStatus }` |
+| `/cli-login-start` | POST | `{}` | `{ login, auth }` |
+| `/cli-login-code` | POST | `{ code }` | `{ login, auth }` (409 unless waiting for a code, 400 invalid code) |
+| `/cli-login-cancel` | POST | `{}` | `{ login, auth }` |
+
+Cached probes: `--version` / `login --status` for 10 s, release manifest for
+5 min (30 s after a failure). One install job and one sign-in flow at a time; a
+second concurrent install is `409 CLI_INSTALL_IN_PROGRESS`, a second
+`cli-login-start` returns the running flow. Expected failures carry stable
+`errorCode`s (`CLI_*` / `LOGIN_*`) in `{ "error": "<CODE>" }`.
+
+### Client surface
+
+The Connection tab shows a CLI card above the quota card: installed version,
+latest version, install/update/reinstall button with byte progress, sign-in
+status (`agy login --status`), the sign-in URL with an "open in browser" action,
+an authorization-code field, cancel, and a compliance note. Polling runs only
+while an install or sign-in flow is active.
+
+### Verification
+
+```sh
+npx tsc --noEmit
+npm run build
+node --test tests/cli-install.test.ts tests/cli-login.test.ts tests/cli-http.test.ts
+```
+
+Real-channel check (no user files touched): install the official manifest into
+a `/tmp` target, run `<target>/agy --version` and `agy login --status`, start a
+sign-in flow through `CliLoginFlow` and confirm the extracted URL while leaving
+the user's real installation and login untouched.

@@ -223,8 +223,20 @@ const usageQuota = {
     },
   ],
 }
+const cliStatus = {
+  binary: { configured: 'agy', path: '/usr/local/bin/agy', available: true, version: '1.5.29', errorCode: null },
+  release: { latestVersion: '1.5.29', updateAvailable: false, checkedAt: 1, errorCode: null },
+  platform: { id: 'linux_amd64', installable: true, targetPath: '/home/u/.local/bin/agy' },
+  auth: { available: true, signedIn: true, account: 'user@example.com', method: 'Google OAuth', checkedAt: 1, errorCode: null },
+  install: {
+    active: false, stage: 'idle', startedAt: null, finishedAt: null, fromVersion: null, toVersion: null,
+    receivedBytes: 0, totalBytes: null, errorCode: null, targetPath: null,
+  },
+  login: { phase: 'idle', url: null, startedAt: null, finishedAt: null, account: null, errorCode: null, message: null },
+}
 const defaults: Handler = req => {
   if (req.path === 'catalog-status') return json(catalog)
+  if (req.path === 'cli-status') return json(cliStatus)
   if (req.path === 'usage-status') return json(usageQuota)
   if (req.path === 'usage-refresh' && req.method === 'POST') return json(usageQuota)
   if (req.path === 'mode' && req.method === 'GET') return json(modeState())
@@ -247,8 +259,8 @@ describe('P1: native Antigravity settings render and writes', () => {
     assert.deepEqual([...host.querySelectorAll('[role=tab]')].map(tab => tab.textContent),
       ['连接与模型', '默认行为', '当前会话', '子代理', '高级与诊断'])
     assert.deepEqual([...formNamespaces], ['antigravity'])
-    assert.deepEqual(requests.map(req => req.path).sort(), ['catalog-status', 'session', 'usage-status'],
-      'the connection tab loads the catalog, quota status, and the Host-authoritative session state')
+    assert.deepEqual(requests.map(req => req.path).sort(), ['catalog-status', 'cli-status', 'session', 'usage-status'],
+      'the connection tab loads the catalog, CLI lifecycle status, quota status, and the Host-authoritative session state')
     const effects = new Set([...host.querySelectorAll('[data-effect]')].map(el => el.getAttribute('data-effect')))
     assert.deepEqual([...effects].sort(), ['catalog', 'next-conversation', 'next-turn'])
     assert.match(host.textContent ?? '', /下个 AGY 对话生效/)

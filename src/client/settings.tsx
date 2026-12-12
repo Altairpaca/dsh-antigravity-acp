@@ -15,6 +15,7 @@ import type {
   UsageQuotaBucket,
   UsageQuotaStatus,
 } from '../shared/types.ts'
+import { CliPanel } from './cli-panel.tsx'
 import { LoadState, ModeOptions, PreSessionPanel, SaveFeedback } from './pre-session-panel.tsx'
 import {
   decodeCatalog,
@@ -880,6 +881,7 @@ export function SettingsSection({ t, configForms, useSessions, sessions, embedde
 
   const panelContent: Record<Tab, ReactNode> = {
     connection: <>
+      <CliPanel t={t} />
       <QuotaCard
         quota={quota}
         refreshing={quotaRefreshing}

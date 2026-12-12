@@ -7,7 +7,7 @@ Independent Antigravity ACP integration for [DeepSeek Harness (DSH)](https://git
 
 ## Install
 
-Requirements: DSH `0.2.2-rc.5+`, Node.js `>=22.19`, and the official Antigravity CLI (`agy`, `1.5.25+` recommended) signed in once outside DSH.
+Requirements: DSH `0.2.2-rc.5+`, Node.js `>=22.19`, and the official Antigravity CLI (`agy`, `1.5.25+` recommended). The CLI can be installed/updated and signed in from the plugin's settings (see below), or you can install and sign in yourself first.
 
 ```sh
 # DSH Web
@@ -18,6 +18,16 @@ dsh plugin --profile desktop add @altairpaca/dsh-antigravity
 ```
 
 After installing, check **Settings → Antigravity ACP** for the connection and model catalog, then pick an Antigravity model in a **new conversation**. The package is configured to include built artifacts; when working from a source checkout, run `npm install && npm run build` before loading it.
+
+## CLI install, update, and sign-in (official channel)
+
+The **Antigravity CLI** card at the top of **Settings → Antigravity ACP → Connection** owns the `agy` lifecycle and is strictly a wrapper around the official CLI:
+
+- **Install / update**: reads Google's official release manifest (the same updater service behind `https://antigravity.google/cli/install.sh`), verifies the payload's `sha512`, stages it, and atomically replaces the current executable. A failure never damages the working binary. It does not pipe a remote shell script into bash and does not use third-party mirrors. The target is the file `binaryPath` actually resolves to; when the CLI is missing it defaults to `~/.local/bin/agy` (`%LOCALAPPDATA%\agy\bin\agy.exe` on Windows).
+- **Sign-in**: runs the official `agy login --no-browser`, shows the sign-in URL the CLI itself printed, lets your browser complete Google's page, then writes the authorization code (or the full callback URL) you paste back into that same CLI child. Sign-in is confirmed with `agy login --status`.
+- **Compliance boundary**: the plugin never reads, stores, or forwards OAuth tokens or credential files, and never calls OAuth endpoints. The link and code stay inside the official CLI's own flow.
+- After an install/update or a fresh sign-in the model catalog refreshes automatically; running AGY conversations keep their process and the new binary applies from the next conversation.
+
 
 ## Web settings and when they apply
 

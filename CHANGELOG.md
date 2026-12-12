@@ -4,6 +4,12 @@ All notable changes to `@altairpaca/dsh-antigravity` are documented in this file
 
 This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 
+## 0.5.0 (2026-12-12)
+
+### Added
+- **Official CLI lifecycle (`cli-platform`, `cli-install`, `cli-probe`, `cli-login`, `cli-manager`)**: the Settings Connection tab can now install or update `agy` from Google's own release manifest with a verified `sha512` and an atomic replace, and run the CLI's official sign-in flow from DSH. The Host shows the URL `agy login --no-browser` prints, opens it in the user's browser, pipes the pasted authorization code back to that same child, and confirms the session with `agy login --status`. No OAuth token is read, written, or forwarded, and no non-official install channel is used.
+- CLI card in **Settings → Antigravity ACP → Connection**: binary path/version, latest published version, install/update progress, sign-in state, sign-in URL + code submission, cancel, and a compliance note.
+
 ## 0.4.0 (2026-12-12)
 
 ### Added

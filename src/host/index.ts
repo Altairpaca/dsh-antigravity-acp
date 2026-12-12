@@ -1,7 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { homedir } from 'node:os'
 import { PLUGIN_NAME, PROVIDER_ID } from '../shared/constants.ts'
 import { AntigravityAdapter, type AdapterContextLike } from './adapter.ts'
 import { BindingStore } from './binding-store.ts'
+import { CliManager } from './cli-manager.ts'
 import { Config, parseSubagentRoleRoutes, resolveConfig, snapshotConfig } from './config.ts'
 import { isLocalDeployment } from './deployment.ts'
 import {
@@ -38,6 +40,8 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
   let slashBridge: SlashCommandBridge | undefined
   /** Set right after registration; a background probe may resolve before this line runs. */
   let reannounceModels: (() => void) | undefined
+  let cli: CliManager | undefined
+  const lifecycle = new AbortController()
 
   try {
     const adapter = new AntigravityAdapter(
@@ -151,9 +155,26 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
     // DSH's native `subagent` uses its ordinary spawn backend and selects this
     // LLM adapter by model route. Do not register a second backend or tool.
 
+    // CLI lifecycle (install/update/sign-in) is independent of the adapter. It
+    // drives only the official binary and refreshes the catalogue afterwards so
+    // a fresh login becomes usable without restarting the plugin.
+    const refreshAfterLifecycle = () => {
+      reannounceModels?.()
+      void adapter.refreshCatalog().catch(() => undefined)
+    }
+    cli = new CliManager({
+      runtime: (ctx as unknown as AdapterContextLike).subprocess,
+      binaryPath: () => snapshotConfig(config).binaryPath,
+      cwd: () => homedir(),
+      signal: lifecycle.signal,
+      onInstalled: refreshAfterLifecycle,
+      onSignedIn: refreshAfterLifecycle,
+    })
+    const cliManager = cli
+
     ctx.inject(['webServer', 'connection'], routeCtx => {
       routeCtx.effect(() => registerPluginHttpRoutes({
-        ctx: routeCtx, config, adapter, gatewayRegistry,
+        ctx: routeCtx, config, adapter, gatewayRegistry, cli: cliManager,
         onCatalogRefreshed: () => registration.replace([PROVIDER_ID]),
       }), 'antigravity: settings routes')
     })
@@ -180,14 +201,21 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
       // Await teardown: host HMR must not start the replacement plugin while
       // this instance still holds the storage domain's single-open reservation.
       return (async () => {
+        lifecycle.abort()
         try {
-          await adapter.dispose()
+          await cli?.dispose()
         } finally {
-          await store.close()
+          try {
+            await adapter.dispose()
+          } finally {
+            await store.close()
+          }
         }
       })()
     })
   } catch (error) {
+    lifecycle.abort()
+    await cli?.dispose().catch(() => undefined)
     await store.close()
     throw error
   }

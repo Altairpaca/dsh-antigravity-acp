@@ -977,6 +977,87 @@ button.agy-tool-row:is(:hover, :focus-visible) { color: var(--dsw-alias-label-se
   .agy-settings-field > input, .agy-settings-field > select { flex: 1 1 100%; max-width: 100%; }
   .agy-settings-heading { align-items: flex-start; }
 }
+/* Antigravity CLI card: official-binary status, install progress and the
+   agy login --no-browser hand-off. */
+.agy-cli-card { gap: 10px; }
+.agy-cli-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+.agy-cli-facts dd { font-variant-numeric: tabular-nums; }
+.agy-cli-up-to-date { font-size: 11px; color: var(--dsw-alias-state-success-primary); }
+.agy-cli-note { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.agy-cli-actions, .agy-cli-url-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.agy-cli-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.agy-cli-progress-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.agy-cli-progress-track {
+  overflow: hidden;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l2);
+}
+.agy-cli-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dsw-alias-brand-primary);
+  transition: width 220ms ease;
+}
+.agy-cli-done, .agy-cli-success { color: var(--dsw-alias-state-success-primary); }
+.agy-cli-auth[data-signed-in='true'] { color: var(--dsw-alias-state-success-primary); }
+.agy-cli-auth[data-signed-in='false'] { color: var(--dsw-alias-label-secondary); }
+.agy-cli-auth[data-signed-in='unknown'] { color: var(--dsw-alias-label-tertiary); }
+.agy-cli-url-field, .agy-cli-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.agy-cli-url-label, .agy-cli-code-label {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.agy-cli-url {
+  flex: 1 1 18em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.agy-cli-code { flex: 1 1 16em; }
+.agy-cli-url-actions { flex: 0 0 auto; }
+.agy-cli-message, .agy-cli-compliance {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.agy-cli-compliance { overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .agy-cli-url, .agy-cli-code, .agy-cli-url-actions { flex: 1 1 100%; }
+}
+
 `
 
 export function installStyles(): () => void {

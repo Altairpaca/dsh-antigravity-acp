@@ -7,7 +7,7 @@
 
 ## 安装
 
-环境要求：DSH `0.2.2-rc.5+`、Node.js `>=22.19`，以及已安装并完成登录的官方 Antigravity CLI（`agy`，建议 `1.5.25+`）。
+环境要求：DSH `0.2.2-rc.5+`、Node.js `>=22.19`、官方 Antigravity CLI（`agy`，建议 `1.5.25+`）。CLI 可以从插件设置里安装/更新并登录（见下节），也可以自行预先安装并登录。
 
 ```sh
 # DSH Web
@@ -18,6 +18,16 @@ dsh plugin --profile desktop add @altairpaca/dsh-antigravity
 ```
 
 安装后在 **设置 → Antigravity ACP** 检查连接与模型，再在**新对话**的模型选择器里选择 Antigravity。打包配置会纳入构建产物；从本地源码加载前，先执行 `npm install && npm run build`。
+
+## CLI 安装、更新与登录（官方渠道）
+
+**设置 → Antigravity ACP → 连接** 顶部的 Antigravity CLI 卡片负责 `agy` 生命周期，全程只是官方 CLI 的套壳：
+
+- **安装/更新**：读取 Google 官方发布清单（与 `https://antigravity.google/cli/install.sh` 同一更新服务），校验 `sha512` 后先落到暂存目录，再原子替换当前可执行文件；失败不会破坏旧版本。不会执行 `curl | bash`，也不使用第三方镜像。安装目标优先选择 `binaryPath` 实际解析到的文件；未安装时默认 `~/.local/bin/agy`（Windows 为 `%LOCALAPPDATA%\agy\bin\agy.exe`）。
+- **登录**：调用官方 `agy login --no-browser`，把 CLI 自己打印的登录链接显示在设置页，由你的浏览器完成 Google 登录；再把页面上的授权码（或完整回调 URL）粘贴回来，插件写入同一个 CLI 子进程。完成后用 `agy login --status` 确认登录账号。
+- **合规边界**：插件不读取、不保存、不转发任何 OAuth 令牌或凭据文件，也不调用 OAuth 接口；登录链接和授权码都只属于官方 CLI 自己的流程。
+- 安装/更新或重新登录后，插件会自动刷新模型目录；已在运行的 AGY 对话不受影响，从下一个新对话开始使用新版本。
+
 
 ## Web 设置与生效时机
 

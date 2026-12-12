@@ -5,6 +5,8 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { ACP_MODES, PROVIDER_ID, type AcpMode } from '../shared/constants.ts'
 import type { McpGatewaySelection } from '../shared/types.ts'
 import type { AntigravityAdapter } from './adapter.ts'
+import type { CliManager } from './cli-manager.ts'
+import { CliOperationError } from './cli-errors.ts'
 import { snapshotConfig, type AntigravityConfig } from './config.ts'
 import { isLocalDeployment } from './deployment.ts'
 import type { McpGatewayRegistry, DshToolsServiceLike } from './mcp-gateway.ts'
@@ -30,6 +32,7 @@ interface SettingsHttpParams {
     'catalogStatus' | 'refreshCatalog' | 'usageStatus' | 'refreshUsage' | 'getSessionModeStatus' | 'getActiveSession' | 'setSessionMode' | 'listAcpSessions' | 'forkAcpSession'
     | 'getPermissionStatus' | 'setSessionPermissionOverride'>
   readonly gatewayRegistry: McpGatewayRegistry
+  readonly cli: CliManager
   readonly onCatalogRefreshed: () => void
 }
 
@@ -115,6 +118,7 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
         sendJson(res, 200, await execute(req, new URL(req.url ?? '/', 'http://dsh.invalid')))
       } catch (error) {
         if (error instanceof HttpError) sendJson(res, error.status, { error: error.code })
+        else if (error instanceof CliOperationError) sendJson(res, error.status, { error: error.code })
         else if (error instanceof Error && error.message === 'INVALID_PERMISSION_OVERRIDE') {
           sendJson(res, 400, { error: 'INVALID_PERMISSION_OVERRIDE' })
         } else sendJson(res, 500, { error: 'AGY_SETTINGS_REQUEST_FAILED' })
@@ -285,6 +289,27 @@ export function registerPluginHttpRoutes(params: SettingsHttpParams): () => void
       const id = readSessionId(body.sourceSessionId)
       const target = body.targetSessionId === undefined ? undefined : readSessionId(body.targetSessionId)
       return { ok: true, ...await params.adapter.forkAcpSession(id, target) }
+    } })
+
+    // Official CLI lifecycle: status, install/update from Google's own release
+    // manifest, and the sign-in flow driven through `agy login --no-browser`.
+    mount('/cli-status', { GET: (_req, url) => params.cli.status({ fresh: url.searchParams.get('fresh') === '1' }) })
+    mount('/cli-install', { POST: async req => {
+      await readJson(req)
+      return params.cli.startInstall()
+    } })
+    mount('/cli-login-start', { POST: async req => {
+      await readJson(req)
+      return params.cli.startLogin()
+    } })
+    mount('/cli-login-code', { POST: async req => {
+      const body = await readJson(req)
+      if (typeof body.code !== 'string') throw new HttpError(400, 'LOGIN_CODE_INVALID')
+      return params.cli.submitLoginCode(body.code)
+    } })
+    mount('/cli-login-cancel', { POST: async req => {
+      await readJson(req)
+      return params.cli.cancelLogin()
     } })
   } catch (error) {
     for (const release of routes.reverse()) release()
