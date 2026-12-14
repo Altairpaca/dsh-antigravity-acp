@@ -23,7 +23,7 @@ npm 包：[`dsh-antigravity-native`](https://www.npmjs.com/package/dsh-antigravi
 
 ## 从 npm 安装
 
-环境要求：DSH `0.2.2-rc.5`、Node.js `>=22.19`，以及已安装并完成登录的 Antigravity CLI（`agy`）。
+环境要求：DSH `>=0.3.0-rc.1`（0.3.x）、Node.js `>=22.19`，以及已安装并完成登录的 Antigravity CLI（`agy`）。
 
 ```sh
 # DSH Web

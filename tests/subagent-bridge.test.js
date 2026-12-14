@@ -27,7 +27,7 @@ function fixture(overrides = {}) {
     sessionPersistence: {},
     sessionQuery: {},
     subagents: {
-      getProvider: name => name === 'spawn' ? { prepareContinuable() {} } : undefined,
+      getProvider: name => name === 'spawn' ? { continuable: true } : undefined,
       rootOf: () => agent,
       resolveMaxDepth: () => 4,
       async startActivation(spec) {

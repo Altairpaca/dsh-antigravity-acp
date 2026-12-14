@@ -268,13 +268,14 @@ export class AntigravityNativeAdapter extends LlmAdapter {
   }
 
   imageRequestTarget(_provider, _model, image) {
-    const maxBytes = Number.isSafeInteger(image?.bytes) && image.bytes > 0
+    const cap = Number.isSafeInteger(image?.bytes) && image.bytes > 0
       ? Math.min(image.bytes, MAX_SINGLE_IMAGE_BYTES)
       : MAX_SINGLE_IMAGE_BYTES
     return {
       width: image.width,
       height: image.height,
-      maxBytes,
+      maxImageBytes: cap,
+      imageTargetBytes: cap,
     }
   }
 

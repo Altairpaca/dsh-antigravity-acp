@@ -449,7 +449,7 @@ test('forwards ordered text and image blocks, supports image-only turns, and tol
     const firstText = first.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
     assert.equal(firstText, `images:image/png:${Buffer.from(pngBytes).toString('base64')}`)
     assert.equal(reads.length, 1)
-    assert.deepEqual(reads[0].target, { width: 100, height: 80, maxBytes: 4 })
+    assert.deepEqual(reads[0].target, { width: 100, height: 80, maxImageBytes: 4, imageTargetBytes: 4 })
 
     const second = await collect(adapter, options(sessionId, [
       { role: 'user', content: [{ type: 'image', attachment: pngRef, offloaded: true }] },

@@ -326,9 +326,9 @@ window.__ModuleLoader__.load({
           void load()
         },
         attach(remote, scope, fallbackEffect) {
-          const modelCatalog = remote?.session?.modelCatalog
+          const modelCatalog = remote?.models?.catalog
           if (typeof modelCatalog !== 'function') return
-          loader = () => modelCatalog.call(remote.session)
+          loader = () => modelCatalog.call(remote.models)
           generation += 1
           publish({ available: true, status: 'idle', groups: [], partial: false })
           if (listeners.size > 0) void load()
@@ -1577,7 +1577,7 @@ window.__ModuleLoader__.load({
           cacheHitText
             ? h('span', {
               'aria-hidden': true,
-              style: { color: 'var(--dsw-alias-separator-primary, #9ca3af)', margin: '0 6px' },
+              style: { color: 'var(--dsw-alias-label-tertiary, #9ca3af)', margin: '0 6px' },
             }, '·')
             : null,
           cacheHitText)),
@@ -1787,7 +1787,7 @@ window.__ModuleLoader__.load({
 
     function registerComposerUsagePill(ctx, t) {
       return ctx.slots.inject('conversation.composer.dock', () => {
-        const chatForm = ctx.configForms?.get?.('chat')
+        const chatForm = ctx.configForms?.get?.('ui-chat')
         const injectFace = () => ({
           ...(chatForm ? { hooks: { chatSettings: chatForm } } : {}),
           t,
@@ -2133,7 +2133,7 @@ window.__ModuleLoader__.load({
 
     function registerAssistantTurnUsageAction(ctx, t) {
       return ctx.slots.inject('conversation.chat.assistant-actions', () => {
-        const chatForm = ctx.configForms?.get?.('chat')
+        const chatForm = ctx.configForms?.get?.('ui-chat')
         const injectFace = () => ({
           ...(chatForm ? { hooks: { chatSettings: chatForm } } : {}),
           t,
@@ -2157,7 +2157,7 @@ window.__ModuleLoader__.load({
         const catalog = createSubagentCatalogStore()
         const quota = createQuotaStore()
         ctx.inject(['uiConversation'], scope => registerFailedReasoning(scope, () => t('failedReasoning')))
-        ctx.inject(['remote', 'remote.session'], scope => catalog.attach(scope.remote, scope, ctx.effect.bind(ctx)))
+        ctx.inject(['remote', 'remote.models'], scope => catalog.attach(scope.remote, scope, ctx.effect.bind(ctx)))
         ctx.effect(() => registerComposerUsagePill(ctx, t), 'antigravity-native: composer usage pill')
         ctx.effect(() => registerComposerQuotaPill(ctx, quota, t), 'antigravity-native: composer quota pill')
         ctx.effect(() => registerAssistantTurnUsageAction(ctx, t), 'antigravity-native: turn usage action')

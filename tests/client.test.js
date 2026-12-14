@@ -100,7 +100,7 @@ test('client registers an independent localized settings section and disposes it
     configForms: {
       get: id => {
         if (id === 'antigravity-native') return form
-        if (id === 'chat') return chatForm
+        if (id === 'ui-chat') return chatForm
         assert.fail(`Unexpected configForms namespace: ${id}`)
       },
       whileServed: (namespaces, register) => {
@@ -493,7 +493,7 @@ test('subagentRoute renders a filtered dropdown catalog, supports refresh/fallba
     assert.equal(find(rendered, node => node.type === 'select'), undefined)
   }
 
-  // 2. With remote.session.modelCatalog, renders filtered dropdown, saves selected/unset, and handles manual toggle.
+  // 2. With remote.models.catalog, renders filtered dropdown, saves selected/unset, and handles manual toggle.
   {
     const { plugin, beginRender, flushEffects } = await loadClientWithEffects()
     let registration
@@ -550,8 +550,8 @@ test('subagentRoute renders a filtered dropdown catalog, supports refresh/fallba
       mutate: async (ops, revision) => { calls.push({ ops, revision }); return true },
     }
     const remote = {
-      session: {
-        modelCatalog: async () => responses[Math.min(catalogCallCount++, responses.length - 1)],
+      models: {
+        catalog: async () => responses[Math.min(catalogCallCount++, responses.length - 1)],
       },
       $on: (event, handler) => {
         if (!listeners.has(event)) listeners.set(event, new Set())
@@ -569,7 +569,7 @@ test('subagentRoute renders a filtered dropdown catalog, supports refresh/fallba
       },
       effect: effect => effect(),
       inject: (services, init) => {
-        if (services.includes('remote.session')) init(childScope)
+        if (services.includes('remote.models')) init(childScope)
       },
     })
 
@@ -661,8 +661,8 @@ test('subagentRoute renders a filtered dropdown catalog, supports refresh/fallba
     let attempts = 0
     const form = { mutate: async () => true }
     const remote = {
-      session: {
-        modelCatalog: async () => {
+      models: {
+        catalog: async () => {
           attempts += 1
           return attempts === 1
             ? { ok: false, error: 'down' }
@@ -679,7 +679,7 @@ test('subagentRoute renders a filtered dropdown catalog, supports refresh/fallba
       },
       effect: effect => effect(),
       inject: (services, init) => {
-        if (services.includes('remote.session')) init({ remote, effect: effect => effect() })
+        if (services.includes('remote.models')) init({ remote, effect: effect => effect() })
       },
     })
     const render = mountEditor(registration, { beginRender })
@@ -774,7 +774,7 @@ test('composer usage pill uses antigravityNativeUsage for Antigravity sessions a
   }
   plugin.apply({
     locale: { register: () => () => {}, bind: () => format },
-    configForms: { get: id => id === 'chat' ? chatForm : settingsForm },
+    configForms: { get: id => id === 'ui-chat' ? chatForm : settingsForm },
     slots,
     effect: effect => effect(),
   })
@@ -879,7 +879,7 @@ test('assistant turn usage action renders true Antigravity per-turn totals and s
   }
   plugin.apply({
     locale: { register: () => () => {}, bind: () => format },
-    configForms: { get: id => id === 'chat' ? chatForm : settingsForm },
+    configForms: { get: id => id === 'ui-chat' ? chatForm : settingsForm },
     slots,
     effect: effect => effect(),
   })

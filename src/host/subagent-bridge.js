@@ -137,7 +137,7 @@ export async function openSubagentBridge({ ctx, agent, route, agentPreset }) {
   const subagents = ctx.get('subagents')
   const llm = ctx.get('llm')
   const agents = ctx.get('agents')
-  if (!subagents?.getProvider(NATIVE_BACKEND)?.prepareContinuable || !llm || !agents
+  if (subagents?.getProvider(NATIVE_BACKEND)?.continuable !== true || !llm || !agents
     || !ctx.get('sessionPersistence') || !ctx.get('sessionQuery')) {
     throw new BridgeError('Native DSH subagents and Session persistence are required for Antigravity delegation.')
   }
