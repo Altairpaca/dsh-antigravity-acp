@@ -10,9 +10,43 @@ import type { ApprovalServiceLike, SessionBridgeLike } from './native-session.ts
 export const TEAM_MCP_SERVER = 'dsh-team-tasks'
 export type TeamWriteAccess = 'deny' | 'ask' | 'allow'
 
-// ACP mandates stdio; agy 1.5.25 does not advertise HTTP MCP. In that case AGY
-// launches this small NDJSON relay. The DSH host still owns all authorization
-// and the task service; the relay can only forward to its assigned loopback URL.
+/**
+ * Team guidance for the AGY side of this bridge.
+ *
+ * DSH's own `team:policy` section is deliberately NOT forwarded (see
+ * `prompt-append.ts`): it instructs the model to use `subagent`, `wait_agent`
+ * and `list_agents`, none of which exist in an ACP session. This text describes
+ * only what this bridge actually exposes, so a teammate is never told about a
+ * tool it cannot call.
+ */
+export function teamGuidanceText(mode: TeamMcpMode): string | undefined {
+  if (mode === 'off') return undefined
+  const shared = [
+    'You are a teammate on a DSH Team. The `dsh-team-tasks` MCP server is the shared task board for the whole Team:',
+    'the Lead and every teammate see the same tasks, the same filesystem, and the same working directory.',
+  ]
+  const readOnly = [
+    'Available tools: `team_task_list` and `team_task_get`. This board is read-only for you right now, so report findings',
+    'back in your answer instead of changing task state.',
+  ]
+  const collaborative = [
+    'Workflow: `team_task_list` (or the task id the Lead sent), `team_task_get` for the full text, `team_task_update` with',
+    'action "claim" and the current `expected_revision`, do the work, then action "complete".',
+    'Use `team_task_create` to split out work you discover, and `blocked_by` when a task must wait for another one.',
+    'Set `write_scopes` to the file or directory prefixes you intend to touch: overlap is advisory, not a lock, so keep',
+    'scopes disjoint from other members\' tasks.',
+    'Only the Lead reassigns tasks; you own the ones you claim. A revision you did not just read is stale — re-read before retrying.',
+    'Changing the board does not wake an idle teammate: ask the Lead (or use your own messaging) when someone else must act.',
+  ]
+  const localPlan = 'Your local step list (update_steps) is separate from the board; the board is the shared record.'
+  return [shared.join(' '), (mode === 'collaborate' ? collaborative : readOnly).join(' '), localPlan].join('\n\n')
+}
+
+// ACP mandates stdio, and not every agy build advertises HTTP MCP (1.5.30 does:
+// `mcpCapabilities.http === true`, verified against the real CLI). When it does
+// not, AGY launches this small NDJSON relay instead. The DSH host still owns all
+// authorization and the task service; the relay can only forward to its assigned
+// loopback URL.
 const STDIO_RELAY = String.raw`
 const { createInterface } = require('node:readline');
 const url = process.env.DSH_TEAM_MCP_URL;
@@ -55,18 +89,37 @@ interface TeamTask {
   writeScopeWarnings: readonly string[]
 }
 
+/**
+ * Task transitions a teammate may perform.
+ *
+ * This is DSH's native action set minus `reassign`: that one is Lead-only
+ * (`TEAM_LEAD_REQUIRED`), and this bridge never opens for the Lead, so exposing
+ * it would advertise an action that can only fail. Everything else is mirrored
+ * verbatim so the teammate speaks the same vocabulary as the native tool.
+ */
+type TaskAction = 'claim' | 'release' | 'edit' | 'set_dependencies' | 'complete' | 'reopen' | 'delete'
+
 interface TaskUpdate {
   taskId: string
   expectedRevision: number
-  action: 'claim' | 'edit' | 'complete'
+  action: TaskAction
   subject?: string
   description?: string
+  blockedBy?: readonly string[]
+  writeScopes?: readonly string[]
+}
+
+interface TaskCreate {
+  subject: string
+  description: string
+  blockedBy?: readonly string[]
   writeScopes?: readonly string[]
 }
 
 // Structural interfaces for optional DSH services; the bridge does not install or own a task board.
 interface AgentTeams {
   isEnabled(caller: AdapterAgentLike): boolean
+  createTask(caller: AdapterAgentLike, request: TaskCreate, signal: AbortSignal): Promise<TeamTask>
   listTasks(caller: AdapterAgentLike): readonly TeamTask[]
   getTask(caller: AdapterAgentLike, id: string): TeamTask
   updateTask(caller: AdapterAgentLike, request: TaskUpdate, signal: AbortSignal): Promise<TeamTask>
@@ -94,24 +147,37 @@ const listInput = z.strictObject({
   limit: z.number().int().min(1).max(50).optional(),
 })
 const getInput = z.strictObject(withTask)
+const writeScopes = z.array(z.string().trim().min(1).max(1_024)).max(32)
+const blockedBy = z.array(taskId).max(32)
+// Creation is its own tool, exactly as in DSH's native surface: the board issues
+// the id, so there is no revision to compare and nothing to fold into update.
+const createToolInput = z.strictObject({
+  subject: z.string().trim().min(1).max(200),
+  description: z.string().trim().min(1).max(16_384),
+  blocked_by: blockedBy.optional(),
+  write_scopes: writeScopes.optional(),
+})
 // One update tool with an explicit action, mirroring DSH's native
 // `team_task_update`. A separate claim/complete pair would each need their own
 // row shape for no gain: the action IS the comparison-and-set the board applies.
-const updateAction = z.enum(['claim', 'edit', 'complete'])
+const updateAction = z.enum(['claim', 'release', 'edit', 'set_dependencies', 'complete', 'reopen', 'delete'])
 const updateToolInput = z.strictObject({
   ...withRevision,
   action: updateAction,
   subject: z.string().trim().min(1).max(200).optional(),
   description: z.string().trim().min(1).max(16_384).optional(),
-  write_scopes: z.array(z.string().trim().min(1).max(1_024)).max(32).optional(),
+  blocked_by: blockedBy.optional(),
+  write_scopes: writeScopes.optional(),
 })
 const tools = {
   team_task_list: { write: false, schema: listInput,
     description: 'List tasks on your current DSH Team board. Filter by your own or claimable tasks; use team_task_get for full details.' },
   team_task_get: { write: false, schema: getInput,
     description: 'Read the full current task from your DSH Team board, including requirements, blockers, owner and revision. If the Lead sent only a task ID, call this first.' },
+  team_task_create: { write: true, schema: createToolInput,
+    description: 'Create one unowned pending task on your shared DSH Team board, for work you are splitting out of your own task. Use blocked_by for ordering and write_scopes for the files you intend to touch. Returns the new task with revision 1; claim it before doing the work.' },
   team_task_update: { write: true, schema: updateToolInput,
-    description: 'Compare-and-set one task on your DSH Team board: action "claim" takes an unassigned ready pending task, "edit" rewrites the title/details/write scopes of a task you own, "complete" finishes your in-progress task. Always pass the latest revision from team_task_get or team_task_list.' },
+    description: 'Compare-and-set one task on your DSH Team board. Actions: "claim" takes an unassigned ready pending task; "release" returns your in-progress task to the pool; "edit" rewrites the title/details/write scopes of a task you own; "set_dependencies" replaces its blockers; "complete" finishes your in-progress task; "reopen" returns your completed task to pending; "delete" removes your task (it must not block another). Always pass the latest revision from team_task_get or team_task_list.' },
 } as const
 
 type ToolName = keyof typeof tools
@@ -135,8 +201,29 @@ class TeamMcpError extends Error {
 
 function serviceOf(ctx: TeamContext): AgentTeams | undefined {
   const service = ctx.get?.('agentTeams') as AgentTeams | undefined
-  return service && typeof service.isEnabled === 'function' && typeof service.listTasks === 'function'
-    && typeof service.getTask === 'function' && typeof service.updateTask === 'function' ? service : undefined
+  return service && typeof service.isEnabled === 'function' && typeof service.createTask === 'function'
+    && typeof service.listTasks === 'function' && typeof service.getTask === 'function'
+    && typeof service.updateTask === 'function' ? service : undefined
+}
+
+/**
+ * Team guidance for one ACP session, or undefined when this conversation has no
+ * shared board.
+ *
+ * The same three conditions that let `openTeamMcp` expose the tools decide it:
+ * the mode is on, the deployment is loopback, and the caller is a live teammate
+ * under a Lead. Text and tools therefore cannot disagree — a session that gets
+ * the guidance is exactly a session that gets the MCP server.
+ */
+export function teamGuidanceFor(
+  ctx: TeamContext,
+  agent: AdapterAgentLike,
+  mode: TeamMcpMode,
+): string | undefined {
+  const text = teamGuidanceText(mode)
+  if (!text || !isLocalDeployment(ctx) || !serviceOf(ctx)) return undefined
+  if (!rootOf(ctx, agent)) return undefined
+  return text
 }
 
 function rootOf(ctx: TeamContext, agent: AdapterAgentLike): AdapterAgentLike | undefined {
@@ -245,52 +332,106 @@ export async function openTeamMcp(options: TeamMcpOptions): Promise<SessionBridg
         return jsonResult(taskView(board.getTask(agent, input.task_id)))
       }
 
+      if (name === 'team_task_create') {
+        const input = createToolInput.parse(args)
+        const create: TaskCreate = { subject: input.subject, description: input.description }
+        if (input.blocked_by !== undefined) create.blockedBy = input.blocked_by
+        if (input.write_scopes !== undefined) create.writeScopes = input.write_scopes
+        const liveBoard = await requestWrite('team_task_create', 'create a task', 'a new task', signal)
+        // Re-check the board after a human approved: the turn may have ended,
+        // or Team mode may have been switched off, while the prompt was open.
+        const task = await liveBoard.createTask(agent, create, signal!)
+        return jsonResult(taskView(task))
+      }
+
       const input = updateToolInput.parse(args)
       const update: TaskUpdate = {
         taskId: input.task_id, expectedRevision: input.expected_revision, action: input.action,
       }
+      // Each action accepts exactly the fields it consumes. Silently ignoring a
+      // stray field would hide a model's mistake until the next read; refuse
+      // instead, exactly as the native tool's schema does.
+      const editFields = input.subject !== undefined || input.description !== undefined || input.write_scopes !== undefined
+      const dependencyFields = input.blocked_by !== undefined
       if (update.action === 'edit') {
-        if (input.subject === undefined && input.description === undefined && input.write_scopes === undefined) {
-          throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'Editing requires at least one field.')
-        }
+        if (!editFields) throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'Editing requires at least one of subject, description or write_scopes.')
+        if (dependencyFields) throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'blocked_by only applies to action "set_dependencies".')
         if (input.subject !== undefined) update.subject = input.subject
         if (input.description !== undefined) update.description = input.description
         if (input.write_scopes !== undefined) update.writeScopes = input.write_scopes
-      } else if (input.subject !== undefined || input.description !== undefined || input.write_scopes !== undefined) {
-        // Silently ignoring stray fields would hide a model's mistake until the
-        // next read; refuse instead, exactly as the native tool's schema does.
-        throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'subject, description and write_scopes only apply to action "edit".')
+      } else if (update.action === 'set_dependencies') {
+        if (!dependencyFields) throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'set_dependencies requires blocked_by (use [] to clear blockers).')
+        if (editFields) throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'subject, description and write_scopes only apply to action "edit".')
+        update.blockedBy = input.blocked_by
+      } else if (editFields || dependencyFields) {
+        throw new TeamMcpError('TEAM_MCP_INVALID_ARGUMENT', 'subject, description, write_scopes and blocked_by do not apply to action "' + update.action + '".')
       }
       const validate = (currentBoard: AgentTeams) => {
         const task = currentBoard.getTask(agent, update.taskId)
         if (task.revision !== update.expectedRevision) {
           throw new TeamMcpError('TEAM_TASK_STALE_REVISION', 'Task changed. Read the task before retrying.')
         }
+        if (task.status === 'deleted') throw new TeamMcpError('TEAM_TASK_DELETED', 'That task was deleted; it accepts no further transitions.')
         if (update.action === 'claim') {
-          if (task.ownerId !== undefined || task.status !== 'pending' || !task.ready) {
+          if (task.ownerId !== undefined && task.ownerId !== agent.id) {
+            throw new TeamMcpError('TEAM_TASK_ALREADY_CLAIMED', 'Another member owns that task.')
+          }
+          if (task.status !== 'pending' || !task.ready) {
             throw new TeamMcpError('TEAM_MCP_NOT_CLAIMABLE', 'Only unassigned, ready pending tasks can be claimed. If it is already assigned to you, proceed without claiming it.')
           }
-        } else if (task.ownerId !== agent.id || task.status === 'deleted') {
-          throw new TeamMcpError('TEAM_TASK_UNAUTHORIZED', 'You may only edit or complete an active task you own.')
-        } else if (update.action === 'complete' && task.status !== 'in_progress') {
+          return
+        }
+        if (task.ownerId !== agent.id) {
+          throw new TeamMcpError('TEAM_TASK_UNAUTHORIZED', 'You may only change an active task you own. The Team Lead handles reassignment.')
+        }
+        if (update.action === 'complete' && task.status !== 'in_progress') {
           throw new TeamMcpError('TEAM_TASK_INVALID_TRANSITION', 'Only an in-progress task can be completed.')
+        }
+        if (update.action === 'release' && task.status !== 'in_progress') {
+          throw new TeamMcpError('TEAM_TASK_INVALID_TRANSITION', 'Only an in-progress task can be released.')
+        }
+        if (update.action === 'reopen' && task.status !== 'completed') {
+          throw new TeamMcpError('TEAM_TASK_INVALID_TRANSITION', 'Only a completed task can be reopened.')
         }
       }
       validate(board)
-      if (options.writeAccess() === 'ask') {
-        const approval = ctx.get?.('approval') as ApprovalServiceLike | undefined
-        const outcome = await approval?.request({ agent, toolName: `team-mcp:${name}`,
-          reason: `Antigravity requested to ${update.action} ${update.taskId} (revision ${update.expectedRevision}) on the DSH Team board.`, signal })
-        if (outcome !== 'allowed-once' && outcome !== 'allowed-always') {
-          throw new TeamMcpError('TEAM_MCP_APPROVAL_DENIED', 'DSH did not authorize this task update.')
-        }
-      }
-      const liveBoard = requireBoard(true, signal)
-      validate(liveBoard)
+      const liveBoard = await requestWrite(name, update.action, update.taskId, signal, live => validate(live))
       // DSH owns the compare-and-set, state transition and journal flush. No retry on uncertain persistence.
       const task = await liveBoard.updateTask(agent, update, signal!)
       return jsonResult(taskView(task))
     } catch (error) { return errorResult(error) }
+  }
+
+  /**
+   * Gate one write behind DSH's approval service, then hand back a board that is
+   * still valid for the same turn.
+   *
+   * The pre-approval board is deliberately not reused: an approval prompt can
+   * stay open for minutes, and the turn can end (or Team mode can be switched
+   * off) while it does. Re-reading the board after the human answered is what
+   * keeps a stale permission from authorizing a write.
+   */
+  async function requestWrite(
+    toolName: string,
+    what: string,
+    taskRef: string,
+    signal: AbortSignal | undefined,
+    revalidate?: (board: AgentTeams) => void,
+  ): Promise<AgentTeams> {
+    if (options.writeAccess() !== 'ask') {
+      const live = requireBoard(true, signal)
+      revalidate?.(live)
+      return live
+    }
+    const approval = ctx.get?.('approval') as ApprovalServiceLike | undefined
+    const outcome = await approval?.request({ agent, toolName: `team-mcp:${toolName}`,
+      reason: `Antigravity requested to ${what} ${taskRef} on the DSH Team board.`, signal })
+    if (outcome !== 'allowed-once' && outcome !== 'allowed-always') {
+      throw new TeamMcpError('TEAM_MCP_APPROVAL_DENIED', 'DSH did not authorize this task update.')
+    }
+    const live = requireBoard(true, signal)
+    revalidate?.(live)
+    return live
   }
 
   const server = createServer({ requestTimeout: 30_000 }, async (req, res) => {
@@ -314,7 +455,14 @@ export async function openTeamMcp(options: TeamMcpOptions): Promise<SessionBridg
           const proposed = params?.protocolVersion
           const protocolVersion = proposed === '2025-06-18' || proposed === '2025-11-25' ? proposed : '2025-03-26'
           result({ protocolVersion, capabilities: { tools: {} }, serverInfo: { name: TEAM_MCP_SERVER, version: '1.0.0' },
-            instructions: 'Use team_task_get when the DSH Lead sends a task ID. The DSH Team board owns task state; it is separate from your local plan.' })
+            instructions: [
+              'The DSH Team board is the shared task list for you and the other agents in this Team.',
+              'Use team_task_get when the DSH Lead sends a task ID.',
+              'The board owns task state; it is separate from your local plan (update_steps).',
+              'Workflow: list, get, claim with the current revision, do the work, then complete.',
+              'Use team_task_create to split out work you discover, and blocked_by when it must wait for another task.',
+              'The Lead, not you, reassigns tasks.',
+            ].join(' ') })
           return
         }
         case 'ping': result({}); return

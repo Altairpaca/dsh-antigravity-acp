@@ -135,6 +135,8 @@ test('the DSH Team bridge renders as the NATIVE team_task_* row, not a generic M
   assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'team_task_update')
   await f.render({ mcpServer: 'dsh-team-tasks', toolName: 'team_task_list', output: JSON.stringify({ tasks: [] }) }, { renderObservedTool })
   assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'team_task_list')
+  await f.render({ mcpServer: 'dsh-team-tasks', toolName: 'team_task_create', input: { subject: 'x', description: 'y' }, output: result }, { renderObservedTool })
+  assert.equal(f.get('[data-native-row]').dataset.nativeRow, 'team_task_create', 'a created task renders as a native task row too')
   // Anything else on that bridge, and the same name on ANOTHER server, stays a
   // normal MCP row: the native renderer would mis-parse a different payload.
   await f.render({ mcpServer: 'dsh-team-tasks', toolName: 'unknown_tool', output: '{}' }, { renderObservedTool })

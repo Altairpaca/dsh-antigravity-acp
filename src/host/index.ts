@@ -18,7 +18,7 @@ import { SlashCommandBridge, type CommandRuntimeLike } from './slash-commands.ts
 import { registerPluginHttpRoutes } from './settings-http.ts'
 import { installSteerRouter } from './steer-router.ts'
 import { openSubagentMcpBridge } from './subagent/mcp-bridge.ts'
-import { openTeamMcp } from './team-mcp.ts'
+import { openTeamMcp, teamGuidanceFor } from './team-mcp.ts'
 
 export const name = PLUGIN_NAME
 export const inject = [
@@ -110,7 +110,13 @@ export async function apply(ctx: Context, input?: Record<string, unknown>): Prom
               allowMemoryWrite: catalog.selection.allowWriteTools,
               includeSkillCatalog: snap.enableMcpGateway && skillEnabled,
             })
-            return preview.appendText || undefined
+            // Team guidance is appended separately because DSH's own `team:policy`
+            // section is excluded from the AGY prompt (it names subagent/wait_agent,
+            // which an ACP session does not have). Same predicate as the bridge, so
+            // a session never receives instructions for tools it was not given.
+            const team = teamGuidanceFor(ctx as unknown as AdapterContextLike, agent, snap.teamMcpMode)
+            const combined = [preview.appendText, team].filter(part => part && part.trim().length > 0).join('\n\n')
+            return combined.trim() || undefined
           },
         },
       },

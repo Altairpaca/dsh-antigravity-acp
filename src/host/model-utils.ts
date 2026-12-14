@@ -225,22 +225,37 @@ export function isAgentMessage(message: DshMessageLike | undefined): boolean {
   return !!message && message.role === 'user' && message.source?.kind === 'agent-message'
 }
 
+/**
+ * DSH's own account of a subagent settling ("Background subagent X finished…").
+ *
+ * This is a different source kind from `agent-message`, and it is the ONLY
+ * message DSH delivers when a child finishes on its own. Without it, an AGY
+ * session that delegated work never learns the work is done — the notice stays
+ * in the DSH session while AGY waits for a prompt that never comes.
+ */
+export function isSubagentSettledMessage(message: DshMessageLike | undefined): boolean {
+  return !!message && message.role === 'user' && message.source?.kind === 'subagent-settled'
+}
+
 /** DSH user-invoked `/skill-name` instructions injected by `@deepseek-ai/dsh-tool-skill`. */
 export function isSkillInvocationMessage(message: DshMessageLike | undefined): boolean {
   return !!message && message.role === 'user' && message.source?.kind === 'skill-invocation'
 }
 
-/** Human steer, explicit `/skill-name` gesture content, or opt-in DSH agent message. */
+/** Human steer, explicit `/skill-name` gesture content, or opt-in DSH agent/teammate traffic. */
 export function isForwardableMessage(message: DshMessageLike | undefined, forwardAgentMessages = false): boolean {
-  return isHumanMessage(message) || isSkillInvocationMessage(message) || (forwardAgentMessages && isAgentMessage(message))
+  return isHumanMessage(message) || isSkillInvocationMessage(message)
+    || (forwardAgentMessages && (isAgentMessage(message) || isSubagentSettledMessage(message)))
 }
 
 /** Prefix that keeps the AGY-facing text honest about the sender. */
 export function agentMessagePrompt(message: DshMessageLike): DshMessageLike {
-  if (!isAgentMessage(message)) return message
+  if (!isAgentMessage(message) && !isSubagentSettledMessage(message)) return message
   const source = message.source as { kind?: string; name?: string; senderName?: string } | undefined
   const from = source?.senderName || source?.name
-  const prefix = from ? `[DSH agent message from ${from}]` : '[DSH agent message]'
+  const prefix = isSubagentSettledMessage(message)
+    ? '[DSH subagent finished]'
+    : from ? `[DSH agent message from ${from}]` : '[DSH agent message]'
   const content = typeof message.content === 'string'
     ? `${prefix}\n${message.content}`
     : [{ type: 'text', text: prefix }, ...message.content]

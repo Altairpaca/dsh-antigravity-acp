@@ -70,8 +70,12 @@ function mcpWireName(name: string | undefined) {
 
 /** The DSH Team board bridge this plugin opens for a live AGY teammate. */
 const TEAM_MCP_SERVER = 'dsh-team-tasks'
-/** Native `team_task_*` tools the Web client renders with its own Team row. */
-const TEAM_TOOLS = new Set(['team_task_list', 'team_task_get', 'team_task_update'])
+/**
+ * Native `team_task_*` tools the Web client renders with its own Team row.
+ * `create` belongs here too: DSH renders it as a task row, and a bridge call it
+ * did not recognise would fall back to a generic MCP row for the same action.
+ */
+const TEAM_TOOLS = new Set(['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'])
 
 /**
  * Recognise a call to the Team bridge as the NATIVE team_task_* tool it stands

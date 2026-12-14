@@ -4,6 +4,16 @@ All notable changes to `@altairpaca/dsh-antigravity` are documented in this file
 
 This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 
+## Unreleased
+
+### Added
+- **Team task creation and the full teammate action set (`team-mcp`).** A teammate can now split out work with `team_task_create` (`blocked_by` for ordering, `write_scopes` for the intended files) and drive every transition DSH allows it to drive: `claim`, `release`, `edit`, `set_dependencies`, `complete`, `reopen`, `delete`. `reassign` stays Lead-only and is therefore absent rather than advertised-and-always-rejected — this bridge never opens for the Lead, which uses DSH's native `team_task_*` tools. Both write paths now re-read the board after a human approval, so a turn that ended while the prompt was open cannot authorize a write.
+- **Team guidance for the AGY side of the bridge (`teamGuidanceFor`).** A teammate's `_meta.antigravity.systemPrompt.append` now carries a section describing the board workflow, creation, dependencies, write scopes and the Lead-only rule. It is gated by exactly the conditions that expose the tools (mode on, loopback, live teammate under a Lead), so guidance and tools cannot disagree. DSH's native `team:policy` section is still not forwarded: it instructs the model to use `subagent`, `wait_agent` and `list_agents`, none of which exist in an ACP session.
+- **Settled-teammate notices reach AGY (`model-utils`).** DSH reports a finishing child with source kind `subagent-settled`, not `agent-message`, so the notice previously stayed in the DSH session while AGY waited for a prompt that never came. Both kinds now forward under **Forward DSH team/subagent messages**, with the settlement notice prefixed `[DSH subagent finished]`.
+
+### Fixed
+- README tool names drifted from the code: it documented `team_task_claim` / `team_task_edit` / `team_task_complete`, which never existed as separate tools.
+
 ## 0.6.0 (2026-12-12)
 
 ### Changed

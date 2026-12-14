@@ -75,16 +75,22 @@ Use DSH’s existing `send_message` to give a running teammate new instructions 
 The Team bridge uses loopback HTTP directly if the official `agy acp` advertises HTTP MCP support, and standard stdio otherwise. Both transports use the same board and permission checks.
 
 - `team_task_list` lists tasks on the root’s shared board; `team_task_get` reads one task by `task_id`, including its current revision.
-- In **Collaborate**, `team_task_claim` claims an unowned, ready task. `team_task_edit` updates the teammate’s own task details; `team_task_complete` marks its own in-progress task complete. Each write requires `task_id` and the current `expected_revision`. If the revision is stale, read the task again and recheck ownership and status before retrying.
-- Team must be enabled in the root, and the caller must be a real DSH Antigravity teammate. The bridge does not expose create, reassign, or delete. Writes remain subject to DSH permissions and approval; task ownership and write-scope hints do not grant filesystem access.
+- In **Collaborate** there is also `team_task_create` (a new unowned pending task, with `blocked_by` for ordering and `write_scopes` for the intended files) and `team_task_update`, whose `action` covers `claim`, `release`, `edit`, `set_dependencies`, `complete`, `reopen` and `delete`. Every change to an existing task requires `task_id` and the current `expected_revision`. If the revision is stale, read the task again and recheck ownership and status before retrying.
+- `reassign` is a Lead-only action and is not exposed to teammates: this bridge only opens for a real DSH teammate, while the Lead uses DSH’s native `team_task_*` tools in its own session. That keeps one path per change instead of two.
+- Team must be enabled in the root, and the caller must be a real DSH Antigravity teammate. Writes remain subject to DSH permissions and approval; task ownership and write-scope hints do not grant filesystem access.
+- A teammate’s `_meta.antigravity.systemPrompt.append` carries a Team section that describes only the tools this bridge actually exposes. DSH’s own `team:policy` section is not forwarded: it is written for `subagent`, `wait_agent` and `list_agents`, none of which exist in an ACP session.
+- A settling teammate produces a `subagent-settled` notice, a different source kind from `agent-message`. With **Forward DSH team/subagent messages** on, both reach AGY as user prompts, so a teammate’s result does not sit unread on the DSH side.
 
 ### Acceptance checklist
 
 - With **Team Tasks MCP → Off**, dispatch an Antigravity teammate through native `subagent` and check that DSH shows it in the normal subagent tree. Confirm there is no separate Antigravity delegation tool.
 - In **Collaborate**, delegate a harmless unowned task using only its ID. Check that the teammate reads it, then uses current revisions to claim, edit, and complete it. Confirm that the same task shows the teammate as owner and `completed` on the lead’s board. For a task already assigned by the lead, check that no claim is needed.
+- Have the teammate split out a child task with `team_task_create` and `blocked_by`. Check that it lands on the same board and cannot be claimed before its dependency completes. Then walk `release`, `reopen` and `delete` and check that status and revision advance the way DSH defines them.
+- Check that the Team guidance in a teammate’s session names only the tools it actually has (no `subagent`, `wait_agent`, or `list_agents`), and that **Read only** guidance does not advertise `team_task_create`.
 - Check that a stale revision, a blocked or already owned claim, and a write to another teammate’s task are refused without changing the board.
 - In **Read only**, check that list/get work but writes do not. In **Off**, check that a fresh connection exposes no Team tools. Downgrade an open connection and check that the next disallowed call is denied; turn off Team in the root and check that board access is denied.
 - With Team on, change a task while the teammate is idle. Check that the board change alone does not start a turn. Try `send_message` while the teammate is idle and again while it is working. Check that the same DSH teammate receives each follow-up and DSH reports completion to the caller.
+- Delegate a task that finishes on its own and check that the `subagent-settled` notice reaches AGY’s next turn with the `[DSH subagent finished]` prefix. Turn **Forward DSH team/subagent messages** off and check that the same notice no longer arrives.
 
 ## Key Features
 

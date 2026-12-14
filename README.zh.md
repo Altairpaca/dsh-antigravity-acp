@@ -75,16 +75,22 @@ DSH 接受派工后，`subagent` 即返回队友名称，不等待最终答案�
 如果官方 `agy acp` 声明支持 HTTP MCP，Team 桥接会直连本机回环 HTTP；未声明时使用标准 stdio。两种传输共用同一块任务板和权限检查。
 
 - `team_task_list` 列出根会话共享板上的任务；`team_task_get` 按 `task_id` 读取一项任务及其当前 revision。
-- **可协作**模式下，`team_task_claim` 只认领无主且就绪的任务；`team_task_edit` 仅编辑自己的任务详情，`team_task_complete` 仅完成自己正在进行的任务。每次写操作都必须带 `task_id` 和当前 `expected_revision`；若 revision 已过期，先重读，并核对归属与状态再重试。
-- 根会话必须开启 Team，调用者必须有真实的 DSH Antigravity 队友身份。桥接不开放创建、改派或删除。写操作仍受 DSH 权限和审批约束；任务归属和写入范围提示不授予文件系统权限。
+- **可协作**模式下还有一个写工具 `team_task_create`（新建无主 pending 任务，可用 `blocked_by` 排依赖、`write_scopes` 声明写入范围）与 `team_task_update`，后者的 `action` 覆盖 `claim` / `release` / `edit` / `set_dependencies` / `complete` / `reopen` / `delete`。每次改已有任务都必须带 `task_id` 和当前 `expected_revision`；若 revision 已过期，先重读，再核对归属与状态。
+- `reassign` 是组长专属动作，队友侧不暴露：桥接只对真实的 DSH 队友开，组长在 DSH 里用原生 `team_task_*` 工具，不走这条桥，避免同一次改动有两条路径。
+- 根会话必须开启 Team，调用者必须有真实的 DSH Antigravity 队友身份。写操作仍受 DSH 权限和审批约束；任务归属和写入范围提示不授予文件系统权限。
+- 队友会话的 `_meta.antigravity.systemPrompt.append` 会附上一段只描述**本桥实际工具**的团队指引。DSH 原生的 `team:policy` 段不会转发，因为它讲的是 `subagent`/`wait_agent`/`list_agents`——ACP 会话里没有这些工具。
+- 队友结束时 DSH 发出的是 `subagent-settled` 通知，与 `agent-message` 是两种来源。开启 **转发 DSH 团队/子代理消息** 后两者都会作为用户提示进入 AGY，队友的完成结果因此不会留在 DSH 侧无人处理。
 
 ### 验收清单
 
 - 将 **团队任务 MCP** 设为 **关闭**，通过原生 `subagent` 派出 Antigravity 队友，检查 DSH 原生子代理树是否显示该队友，并确认没有单独的 Antigravity 派发工具。
 - 在 **可协作** 模式下，只发任务号派一个无副作用的无主任务。检查队友是否先读取任务，再用当前 revision 认领、编辑并完成任务；在组长的任务板上确认同一项任务的归属与 `completed` 状态。另检查已指派给队友的任务无需再认领。
+- 让队友用 `team_task_create` 拆出一个带 `blocked_by` 的子任务，确认它出现在组长的同一块板上、且未完成依赖前不可认领；再用 `release` / `reopen` / `delete` 各走一遍，确认状态与 revision 按 DSH 规则推进。
+- 检查队友会话里 AGY 的团队指引只提到它真有的工具（不应出现 `subagent`、`wait_agent`、`list_agents`）；**只读** 模式下该指引不得宣传 `team_task_create`。
 - 检查过期 revision、认领未就绪或已有归属的任务、修改他人的任务是否都被拒绝，且任务板没有变化。
 - 在 **只读** 模式检查能列出和读取、不能写入。在 **关闭** 模式检查新连接不暴露 Team 工具。对已有连接降权，检查下次越权调用被拒绝；在根会话关掉 Team，检查任务板访问被拒绝。
 - 保持 Team 开启，队友空闲时更新一项任务，确认仅更新任务板不会启动新一轮。分别在队友空闲和执行中调用 `send_message`，检查同一位 DSH 队友能否收到后续消息，以及 DSH 能否向调用方发送完成通知。
+- 在 AGY 会话里派一个会自行结束的子任务，确认 `subagent-settled` 通知以 `[DSH subagent finished]` 前缀进入 AGY 的下一轮；关闭 **转发 DSH 团队/子代理消息** 后同一通知不再进入。
 
 ## 核心特性
 

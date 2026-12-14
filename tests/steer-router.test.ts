@@ -27,6 +27,24 @@ function teamMessage(id: string, withImage = false) {
   }
 }
 
+/**
+ * DSH's own settlement notice: a different source kind from `agent-message`,
+ * and the only message a parent gets when a child finishes by itself.
+ */
+function settledMessage(id: string) {
+  return {
+    id,
+    role: 'user',
+    source: { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent reviewer finished.',
+      stopReason: 'completed', senderSessionId: 'child-session' },
+    content: [
+      { type: 'text', text: 'Background subagent reviewer finished and will do no further work unless you send it more.' },
+      { type: 'text', text: 'Its closing message:' },
+      { type: 'text', text: 'The diff is clean.' },
+    ],
+  }
+}
+
 async function fixture() {
   const ctx = createFakeContext()
   const agent = new FakeAgent('team-child')
@@ -256,5 +274,41 @@ describe('steer handoff from the native DSH team inbox', () => {
     assert.deepEqual(agent.session.events.filter(event => event.type === 'user/message').map(event => event.data), [message])
     assert.deepEqual(forwarded, ['id:accepted-by-transport'])
     assert.deepEqual((await store.get(agent.id))?.forwardedMessageIds, forwarded)
+  })
+
+  it('forwards a settled-teammate notice as an AGY-visible prompt when enabled', async t => {
+    const f = await fixture()
+    t.after(f.dispose)
+    const notice = settledMessage('settled-1')
+    f.agent.steer(notice)
+    await setImmediate()
+
+    assert.equal(f.sent.length, 1, 'the completion notice must reach the running ACP turn')
+    const text = JSON.stringify(f.sent[0]!.input)
+    assert.match(text, /\[DSH subagent finished\]/)
+    assert.match(text, /The diff is clean\./)
+    assert.deepEqual(f.forwarded, ['id:settled-1'])
+    assert.deepEqual(f.agent.inbox.nextStep, [])
+  })
+
+  it('keeps settled notices out of AGY when agent-message forwarding is off', async t => {
+    const f = await fixture()
+    t.after(f.dispose)
+    f.dispose()
+    const forwarded: string[] = []
+    const dispose = installSteerRouter({
+      ctx: f.ctx,
+      getActiveSession: () => f.session,
+      recordForwardedMessage: (_id, key) => { forwarded.push(key) },
+      forwardAgentMessages: false,
+      store: f.store,
+    })
+    t.after(dispose)
+    const notice = settledMessage('settled-2')
+    f.agent.steer(notice)
+    await setImmediate()
+    assert.deepEqual(f.sent, [], 'the switch still governs teammate traffic')
+    assert.deepEqual(forwarded, [])
+    assert.deepEqual(f.agent.inbox.nextStep, [notice])
   })
 })
