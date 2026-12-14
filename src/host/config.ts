@@ -52,12 +52,9 @@ export interface AntigravityConfig {
   maxPromptBytes: number
   sessionIdleTtlMs: number
   maxCachedSessions: number
-  subagentModels: string[]
   bridgeAllowedRoutes: string[]
   subagentRoute: string
   subagentRoleRoutes: Record<string, string>
-  subagentProviderEnabled: boolean
-  subagentDefaultMode: 'one-shot' | 'continuable'
   teamMcpMode: TeamMcpMode
   enablePromptAppend: boolean
   /**
@@ -94,12 +91,9 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   maxPromptBytes: DEFAULT_MAX_PROMPT_BYTES,
   sessionIdleTtlMs: 15 * 60 * 1000,
   maxCachedSessions: 6,
-  subagentModels: [],
   bridgeAllowedRoutes: [],
   subagentRoute: '',
   subagentRoleRoutes: {},
-  subagentProviderEnabled: true,
-  subagentDefaultMode: 'one-shot',
   teamMcpMode: 'off',
   enablePromptAppend: true,
   debugElicitation: false,
@@ -136,12 +130,9 @@ export const Config = z.object({
   maxPromptBytes: z.natural().default(DEFAULT_CONFIG.maxPromptBytes).volatile(),
   sessionIdleTtlMs: z.natural().default(DEFAULT_CONFIG.sessionIdleTtlMs).volatile(),
   maxCachedSessions: z.natural().default(DEFAULT_CONFIG.maxCachedSessions).volatile(),
-  subagentModels: z.array(z.string()).default([]).volatile(),
   bridgeAllowedRoutes: z.array(z.string()).default([]).volatile(),
   subagentRoute: z.string().default(DEFAULT_CONFIG.subagentRoute).volatile(),
   subagentRoleRoutes: z.dict(z.string()).default({}).volatile(),
-  subagentProviderEnabled: z.boolean().default(DEFAULT_CONFIG.subagentProviderEnabled).volatile(),
-  subagentDefaultMode: z.union(['one-shot', 'continuable']).default(DEFAULT_CONFIG.subagentDefaultMode).volatile(),
   teamMcpMode: z.union([...TEAM_MCP_MODES]).default(DEFAULT_CONFIG.teamMcpMode).volatile(),
   enablePromptAppend: z.boolean().default(DEFAULT_CONFIG.enablePromptAppend).volatile(),
   debugElicitation: z.boolean().default(DEFAULT_CONFIG.debugElicitation).volatile(),
@@ -277,12 +268,9 @@ export function snapshotConfig(config: Partial<AntigravityConfig>): AntigravityC
     maxPromptBytes: positiveInt(config.maxPromptBytes, DEFAULT_CONFIG.maxPromptBytes),
     sessionIdleTtlMs: nonNegativeInt(config.sessionIdleTtlMs, DEFAULT_CONFIG.sessionIdleTtlMs),
     maxCachedSessions: nonNegativeInt(config.maxCachedSessions, DEFAULT_CONFIG.maxCachedSessions),
-    subagentModels: [...(config.subagentModels ?? DEFAULT_CONFIG.subagentModels)],
     bridgeAllowedRoutes: [...(config.bridgeAllowedRoutes ?? DEFAULT_CONFIG.bridgeAllowedRoutes)],
     subagentRoute: (config.subagentRoute ?? DEFAULT_CONFIG.subagentRoute).trim(),
     subagentRoleRoutes: { ...(config.subagentRoleRoutes ?? {}) },
-    subagentProviderEnabled: config.subagentProviderEnabled ?? DEFAULT_CONFIG.subagentProviderEnabled,
-    subagentDefaultMode: config.subagentDefaultMode === 'continuable' ? 'continuable' : 'one-shot',
     teamMcpMode: config.teamMcpMode === 'read-only' || config.teamMcpMode === 'collaborate' ? config.teamMcpMode : 'off',
     enablePromptAppend: config.enablePromptAppend ?? DEFAULT_CONFIG.enablePromptAppend,
     debugElicitation: config.debugElicitation ?? DEFAULT_CONFIG.debugElicitation,

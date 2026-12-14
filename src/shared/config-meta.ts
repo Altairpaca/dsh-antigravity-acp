@@ -53,10 +53,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   { key: 'mcpGatewayAllowedPlugins', kind: 'string-list', group: 'defaults', effect: 'next-conversation' },
 
   // 子智能体
-  { key: 'subagentProviderEnabled', kind: 'checkbox', group: 'subagents', effect: 'next-conversation', legacy: true },
-  { key: 'subagentDefaultMode', kind: 'text', group: 'subagents', effect: 'next-conversation', legacy: true },
   { key: 'teamMcpMode', kind: 'text', group: 'subagents', effect: 'next-conversation', hint: 'teamMcpModeHint' },
-  { key: 'subagentModels', kind: 'string-list', group: 'subagents', effect: 'next-conversation', legacy: true },
   { key: 'bridgeAllowedRoutes', kind: 'route-list', group: 'subagents', effect: 'next-conversation', hint: 'bridgeAllowedRoutesHint' },
   { key: 'subagentRoute', kind: 'text', group: 'subagents', effect: 'next-conversation', label: 'legacySubagentRoute', hint: 'legacySubagentRouteHint', advanced: true },
   { key: 'subagentRoleRoutes', kind: 'role-map', group: 'subagents', effect: 'next-conversation', advanced: true },

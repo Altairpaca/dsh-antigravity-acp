@@ -43,9 +43,6 @@ All fields are editable through `configForms.get('antigravity')`.
 | enableMcpGateway | checkbox | next-conversation | MCP gateway |
 | mcpGatewayAllowWrite | checkbox | next-conversation | allow write tools in gateway |
 | mcpGatewayAllowedPlugins | string-list | next-conversation | plugin allowlist |
-| subagentProviderEnabled | checkbox | next-conversation | register AGY subagent backend/tool |
-| subagentDefaultMode | text (`one-shot`/`continuable`) | next-conversation | backend mode |
-| subagentModels | string-list (checkbox list of AGY models) | next-conversation | models DSH may pick in `subagent_antigravity` |
 | bridgeAllowedRoutes | route-list (checkbox list of DSH provider/model) | next-conversation | models AGY may call through the DSH bridge |
 | subagentRoute | text | next-conversation | legacy default bridge route (advanced) |
 | subagentRoleRoutes | role-map | next-conversation | explicit role→route map (advanced) |
@@ -110,12 +107,18 @@ override applies to the next turn.
 
 ### Subagent tools / bridges
 
-- DSH → AGY: tool `subagent_antigravity` (`prompt`, `model?`, `label?`, `cwd?`);
-  `model` must be one of `subagentModels`; it starts an official `agy acp` child
-  and returns its final text. Model list is read per call.
+- DSH → AGY: DSH's native `subagent` tool with provider `antigravity`. The plugin
+  registers no delegation tool of its own; the model allowlist is DSH's
+  Subagent → Model selection setting.
 - AGY → DSH: MCP bridge routes are built from `bridgeAllowedRoutes` (each
   `provider/model[@effort]`); the first is role `default`, the rest get stable
   role names. `subagentRoute`/`subagentRoleRoutes` remain advanced overrides.
+- Team board: `dsh-team-tasks` MCP over loopback HTTP (stdio relay when AGY does
+  not advertise HTTP MCP). Both the Lead and a teammate get it, because an ACP
+  session never receives DSH's tool schemas. Teammate surface: list/get/create/
+  update(7 actions)/member list/message send; the Lead additionally gets
+  `reassign`. Guidance is role-aware in `_meta.antigravity.systemPrompt.append`
+  and in the MCP `initialize` instructions.
 
 ## Client UI requirements
 
@@ -133,8 +136,7 @@ Tabs (keep the DSH settings look; Chinese + English via `locale/*.json`):
    drift warning, per-conversation override controls (POST `/permission`), MCP
    draft tools and prompt preview. If it is not Antigravity, show a short
    explanation — but never gate the global settings on this.
-4. `subagents` — DSH→AGY: enable, mode, and `subagentModels` as CHECKBOXES of
-   live AGY models from `/models.agy` (checked = enabled). AGY→DSH:
+4. `subagents` — Team board mode (`teamMcpMode`) and AGY→DSH
    `bridgeAllowedRoutes` as CHECKBOXES grouped by provider from `/models.dsh`.
    Each group explains "下次 AGY 对话/子代理派发生效". Advanced: legacy
    `subagentRoute` and role map.

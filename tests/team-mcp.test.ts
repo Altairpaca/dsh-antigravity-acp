@@ -32,7 +32,23 @@ function fixture() {
     if (!task || task.id !== id) throw Object.assign(new Error('Unknown task'), { code: 'TEAM_TASK_NOT_FOUND' })
     return task
   }
-  ctx.setService('subagents', { rootOf: rootFor })
+  const sent: Array<{ from: string; to: string; text: string }> = []
+  ctx.setService('subagents', {
+    rootOf: rootFor,
+    async resolveName(caller: FakeAgent, name: string) {
+      if (name === 'lead') return rootFor(caller).id
+      if (name === child.id || name === sibling.id) return name
+      throw Object.assign(new Error('unknown member'), { code: 'AGENT_NAME_NOT_FOUND' })
+    },
+    async listDescendants() {
+      return [{ id: child.id, kind: 'child', activity: 'running', path: 'reviewer', label: 'reviewer' }]
+    },
+    async sendMessage(from: FakeAgent, to: string, content: Array<{ type: string; text: string }>) {
+      sent.push({ from: from.id, to, text: content.map(b => b.text).join('') })
+      return { messageId: `msg-${sent.length}` }
+    },
+    sent,
+  })
   ctx.setService('approval', { request: async ({ agent }: { agent: FakeAgent }) => {
     assert.equal(agent, child)
     live.approvals++
@@ -62,6 +78,10 @@ function fixture() {
       else if (req.action === 'complete') next.status = 'completed'
       else if (req.action === 'release' || req.action === 'reopen') Object.assign(next, { status: 'pending', ownerId: undefined, ownerName: undefined })
       else if (req.action === 'delete') next.status = 'deleted'
+      else if (req.action === 'reassign') {
+        if (req.owner === undefined) Object.assign(next, { status: 'pending', ownerId: undefined, ownerName: undefined })
+        else Object.assign(next, { status: 'in_progress', ownerId: req.owner, ownerName: req.owner })
+      }
       else if (req.action === 'set_dependencies') Object.assign(next, { blockedBy: req.blockedBy ?? [] })
       else Object.assign(next, 'subject' in req ? { subject: req.subject } : {}, 'description' in req ? { description: req.description } : {})
       boards.set(rootFor(agent), next)
@@ -71,7 +91,7 @@ function fixture() {
   })
   const opts = (agent: FakeAgent, mode: TeamMcpMode = live.mode) => ({ ctx: ctx as any,
     agent: agent as unknown as AdapterAgentLike, mode, currentMode: () => live.mode, writeAccess: () => live.permission })
-  return { ctx, opts, live, child, root, otherRoot, sibling, boards }
+  return { ctx, opts, live, child, root, otherRoot, sibling, boards, sent }
 }
 
 async function open(f: ReturnType<typeof fixture>, agent = f.child, mode?: TeamMcpMode) {
@@ -98,7 +118,10 @@ const rev = (expected_revision: number) => ({ task_id: 'task-1', expected_revisi
 
 test('Team MCP handshake, auth, turn scope and separate boards', async t => {
   const f = fixture()
-  assert.equal(await openTeamMcp(f.opts(f.root)), undefined, 'the Lead does not get this bridge')
+  // The Lead gets a bridge too: DSH's native team_task_* tools never reach an
+  // ACP session, so this endpoint is the Lead's only way to its own board.
+  const leadSession = await open(f, f.root)
+  t.after(() => leadSession.bridge.close())
   assert.equal(await openTeamMcp(f.opts(f.child, 'off')), undefined)
   f.ctx.setService('webServer', { host: '0.0.0.0' })
   assert.equal(await openTeamMcp(f.opts(f.child)), undefined)
@@ -115,10 +138,18 @@ test('Team MCP handshake, auth, turn scope and separate boards', async t => {
   assert.equal((await a.raw('notifications/initialized', {}, {})).status, 202)
   const catalog = (await a.rpc('tools/list')).tools
   // One update verb with an explicit action, matching DSH's native
-  // team_task_update so the Web client can render these rows natively.
+  // team_task_update so the Web client can render these rows natively. The
+  // member/message pair is what lets a teammate reach the Lead at all.
   assert.deepEqual(catalog.map((tool: { name: string }) => tool.name),
-    ['team_task_list', 'team_task_get', 'team_task_create', 'team_task_update'])
+    ['team_task_list', 'team_task_get', 'team_task_create', 'team_member_list',
+      'team_message_send', 'team_task_update'])
   assert.ok(catalog.every((tool: any) => tool.inputSchema.additionalProperties === false))
+  // The Lead's surface differs in exactly one way: it may reassign, because
+  // the teammate surface deliberately omits an action only the Lead may use.
+  const leadCatalog = (await leadSession.rpc('tools/list')).tools
+  const leadAction = leadCatalog.find((tool: { name: string }) => tool.name === 'team_task_update')
+    .inputSchema.properties.action.enum
+  assert.ok(leadAction.includes('reassign'), 'the Lead may reassign')
   assert.equal((await a.call('team_task_get', { task_id: 'task-1' })).code, 'TEAM_MCP_NO_ACTIVE_TURN')
   const end = a.bridge.beginPrompt!()
   b.bridge.beginPrompt!()
@@ -129,8 +160,7 @@ test('Team MCP handshake, auth, turn scope and separate boards', async t => {
   assert.equal(listed.length, 1)
   assert.equal(listed[0].description, 'Details for Team A', 'list rows carry the native full task view')
   assert.equal((await a.call('team_task_get', { task_id: 'task-1', team_id: 'root-b' })).code, 'TEAM_MCP_INVALID_ARGUMENT')
-  // Reassignment is Lead-only in DSH and this bridge never serves the Lead, so
-  // the action is absent rather than advertised-and-always-rejected.
+  // A teammate is never advertised an action it can only fail.
   const updateSchema = catalog.find((tool: { name: string }) => tool.name === 'team_task_update')
     .inputSchema.properties.action.enum
   assert.ok(!updateSchema.includes('reassign'))
@@ -236,7 +266,8 @@ test('Team MCP allows already assigned work, revokes access live and cancels in-
   const readOnly = await open(f, f.child, 'read-only')
   t.after(() => readOnly.bridge.close())
   readOnly.bridge.beginPrompt!()
-  assert.equal((await readOnly.rpc('tools/list')).tools.length, 2)
+  // read-only hides writes but keeps the reads plus the message channel.
+  assert.equal((await readOnly.rpc('tools/list')).tools.length, 4)
   assert.equal((await readOnly.call('team_task_update', { ...rev(1), action: 'complete' })).code, 'TEAM_MCP_READ_ONLY')
   f.live.permission = 'ask'
   f.ctx.setService('approval', { request: async () => { parent.abort(); return 'allowed-once' } })
@@ -251,6 +282,90 @@ test('Team MCP allows already assigned work, revokes access live and cancels in-
   assert.equal((await a.rpc('tools/list')).tools.length, 0)
   assert.equal((await a.call('team_task_list')).code, 'TEAM_MCP_UNAVAILABLE')
   assert.equal(classifyGatewayTool('team_task_list', ['dsh-team']).eligible, false)
+})
+
+test('a teammate can list members and message the Lead, which is the only collaboration path from ACP', async t => {
+  const f = fixture()
+  const a = await open(f)
+  t.after(() => a.bridge.close())
+  // No live turn yet: the channel is turn-scoped like every other tool.
+  assert.equal((await a.call('team_member_list')).code, 'TEAM_MCP_NO_ACTIVE_TURN')
+  const end = a.bridge.beginPrompt!()
+
+  const members = (await a.call('team_member_list')).members
+  assert.deepEqual(members[0], { name: 'lead', role: 'lead', activity: 'running' })
+  assert.deepEqual(members.slice(1).map((m: any) => m.name), ['reviewer'])
+
+  const delivered = await a.call('team_message_send', { member: 'lead', message: 'Task-1 done, blocked on review.' })
+  assert.deepEqual(delivered, { delivered: true, to: 'lead' })
+  assert.deepEqual(f.sent.at(-1), { from: f.child.id, to: f.root.id,
+    text: 'Task-1 done, blocked on review.' })
+
+  assert.equal((await a.call('team_message_send', { member: 'nobody', message: 'x' })).code,
+    'TEAM_MCP_UNKNOWN_MEMBER')
+  assert.equal((await a.call('team_message_send', { member: f.child.id, message: 'x' })).code,
+    'TEAM_MCP_SELF_MESSAGE')
+  assert.equal((await a.call('team_message_send', { member: 'lead' })).code, 'TEAM_MCP_INVALID_ARGUMENT')
+
+  // Team switched off in the Lead session: no channel, no messages.
+  f.live.enabled = false
+  assert.equal((await a.call('team_message_send', { member: 'lead', message: 'x' })).code,
+    'TEAM_MCP_TEAM_DISABLED')
+  assert.equal(f.sent.length, 1)
+  end()
+})
+
+test('the Lead gets its own board surface, including the Lead-only reassign', async t => {
+  const f = fixture()
+  f.boards.set(f.root, fixtureRow('Unassigned'))
+  const lead = await open(f, f.root)
+  t.after(() => lead.bridge.close())
+  const end = lead.bridge.beginPrompt!()
+
+  const assigned = await lead.call('team_task_update', { ...rev(1), action: 'reassign', owner: 'agent-a' })
+  assert.equal(assigned.owner, f.child.id)
+  assert.equal(assigned.status, 'in_progress')
+  // A Lead may also just take a task itself.
+  f.boards.set(f.root, fixtureRow('Unassigned'))
+  assert.equal((await lead.call('team_task_update', { ...rev(1), action: 'claim' })).owner, f.root.id)
+  // Unassigning is reassign with no owner.
+  f.boards.set(f.root, fixtureRow('Assigned', { ownerId: f.child.id, status: 'in_progress' }))
+  const released = await lead.call('team_task_update', { ...rev(1), action: 'reassign' })
+  assert.equal(released.owner, undefined)
+  assert.equal(released.status, 'pending')
+
+  // owner only belongs to reassign; unknown members fail before any approval.
+  assert.equal((await lead.call('team_task_update', { ...rev(1), action: 'complete', owner: 'agent-a' })).code,
+    'TEAM_MCP_INVALID_ARGUMENT')
+  assert.equal((await lead.call('team_task_update', { ...rev(1), action: 'reassign', owner: 'ghost' })).code,
+    'TEAM_MCP_UNKNOWN_MEMBER')
+  end()
+})
+
+test('an ACP Lead session receives the board through the adapter, not just the raw server', async () => {
+  const f = fixture()
+  // The Lead conversation is the tree root; the adapter must hand it a bridge.
+  const config = resolveConfig({ ...DEFAULT_CONFIG, binaryPath: 'mock-agy', teamMcpMode: 'collaborate' })
+  let received: unknown[] = []
+  const adapter = new AntigravityAdapter(config, f.ctx as any, new MemoryBindingStore(), {
+    hooks: {
+      createBridges: async () => {
+        const bridge = await openTeamMcp(f.opts(f.root))
+        received = bridge ? [bridge] : []
+        return bridge ? [bridge] : []
+      },
+    },
+  })
+  try {
+    const request = JSON.stringify({ serverName: TEAM_MCP_SERVER, method: 'tools/call',
+      params: { name: 'team_task_list', arguments: { scope: 'all' } } })
+    const chunks = []
+    for await (const chunk of adapter.stream({ provider: 'antigravity', model: 'gemini-3-pro', sessionId: f.root.id,
+      messages: [{ id: 'start', role: 'user', content: `[MCP_CALL] ${request}` }] } as any)) chunks.push(chunk)
+    assert.equal(received.length, 1, 'the Lead conversation gets a board bridge')
+    const body = JSON.parse(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''))
+    assert.equal(JSON.parse(body.result.content[0].text).tasks[0].subject, 'Team A')
+  } finally { await adapter.dispose() }
 })
 
 test('ACP session receives Team MCP and can ask for the details using only a task id', async () => {
@@ -270,30 +385,43 @@ test('ACP session receives Team MCP and can ask for the details using only a tas
   } finally { await adapter.dispose() }
 })
 
-test('team guidance is scoped to a live teammate and never names tools it cannot call', async () => {
+test('team guidance matches the role and never names tools it cannot call', async () => {
   const f = fixture()
   // Off: no board, no guidance.
   assert.equal(teamGuidanceFor(f.ctx as any, f.child as any, 'off'), undefined)
-  // The Lead has no bridge, so it gets no guidance either.
-  assert.equal(teamGuidanceFor(f.ctx as any, f.root as any, 'collaborate'), undefined)
-  // A teammate outside the loopback deployment cannot reach the board.
+  // Outside loopback there is no bridge, so there is no guidance either.
   f.ctx.setService('webServer', { host: '0.0.0.0' })
   assert.equal(teamGuidanceFor(f.ctx as any, f.child as any, 'collaborate'), undefined)
+  assert.equal(teamGuidanceFor(f.ctx as any, f.root as any, 'collaborate'), undefined)
   f.ctx.setService('webServer', { host: '127.0.0.1' })
 
-  const collaborative = teamGuidanceFor(f.ctx as any, f.child as any, 'collaborate')
-  assert.ok(collaborative)
-  assert.match(collaborative, /team_task_create/)
-  assert.match(collaborative, /set_dependencies|blocked_by/)
-  assert.match(collaborative, /Lead/)
-  // DSH's native team policy names tools an ACP session does not have; the
-  // replacement must not reintroduce them.
-  for (const absent of ['wait_agent', 'list_agents', '`subagent`']) {
-    assert.ok(!collaborative.includes(absent), `guidance must not mention ${absent}`)
+  const teammate = teamGuidanceFor(f.ctx as any, f.child as any, 'collaborate')
+  assert.ok(teammate)
+  assert.match(teammate, /You are a teammate/)
+  assert.match(teammate, /team_task_create/)
+  assert.match(teammate, /blocked_by/)
+  assert.match(teammate, /team_message_send/)
+  // Teammates must not be told they can reassign.
+  assert.ok(!/action "reassign"/.test(teammate))
+
+  // The Lead owns the board, so its text is the Lead's, and it does mention
+  // reassignment — the one capability that actually differs.
+  const lead = teamGuidanceFor(f.ctx as any, f.root as any, 'collaborate')
+  assert.ok(lead)
+  assert.match(lead, /You are the Lead/)
+  assert.match(lead, /reassign/)
+  assert.match(lead, /team_message_send/)
+
+  // Neither role may be pointed at a tool an ACP session does not have.
+  for (const text of [teammate, lead]) {
+    for (const absent of ['wait_agent', 'list_agents', '`subagent`']) {
+      assert.ok(!text.includes(absent), `guidance must not mention ${absent}`)
+    }
   }
 
   const readOnly = teamGuidanceFor(f.ctx as any, f.child as any, 'read-only')
   assert.ok(readOnly)
   assert.match(readOnly, /read-only/)
   assert.ok(!readOnly.includes('team_task_create'), 'read-only guidance must not advertise creation')
+  assert.ok(!readOnly.includes('team_message_send'), 'read-only has no message channel either')
 })

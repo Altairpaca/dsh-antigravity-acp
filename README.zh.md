@@ -76,9 +76,10 @@ DSH 接受派工后，`subagent` 即返回队友名称，不等待最终答案�
 
 - `team_task_list` 列出根会话共享板上的任务；`team_task_get` 按 `task_id` 读取一项任务及其当前 revision。
 - **可协作**模式下还有一个写工具 `team_task_create`（新建无主 pending 任务，可用 `blocked_by` 排依赖、`write_scopes` 声明写入范围）与 `team_task_update`，后者的 `action` 覆盖 `claim` / `release` / `edit` / `set_dependencies` / `complete` / `reopen` / `delete`。每次改已有任务都必须带 `task_id` 和当前 `expected_revision`；若 revision 已过期，先重读，再核对归属与状态。
-- `reassign` 是组长专属动作，队友侧不暴露：桥接只对真实的 DSH 队友开，组长在 DSH 里用原生 `team_task_*` 工具，不走这条桥，避免同一次改动有两条路径。
-- 根会话必须开启 Team，调用者必须有真实的 DSH Antigravity 队友身份。写操作仍受 DSH 权限和审批约束；任务归属和写入范围提示不授予文件系统权限。
-- 队友会话的 `_meta.antigravity.systemPrompt.append` 会附上一段只描述**本桥实际工具**的团队指引。DSH 原生的 `team:policy` 段不会转发，因为它讲的是 `subagent`/`wait_agent`/`list_agents`——ACP 会话里没有这些工具。
+- `team_member_list` 与 `team_message_send` 是两角色之间唯一的对话通道：DSH 自己的 `send_message` 是宿主工具，ACP 会话根本调不到它。没有这条通道，队友只能改任务状态，而组长不主动读板就永远不知道，协作会退化成轮询。消息对运行中的成员在下一步送达，对空闲成员会直接开启新一轮。
+- **组长（Lead）也会拿到这块板**，而且 `action` 多一个 `reassign`（带 `owner` 指派、省略即收回）。原因是 DSH 从不把工具表交给 ACP 会话（adapter 不读 `options.tools`），组长在 AGY 里同样够不到原生 `team_task_*`；因此这条 MCP 通路对两个角色都是**唯一**入口，不是第二条路径。队友侧则不暴露 `reassign`，避免广告一个只会失败的动作。
+- 根会话必须开启 Team，调用者必须是该 Team 树的组长或真实队友。写操作仍受 DSH 权限和审批约束；任务归属和写入范围提示不授予文件系统权限。
+- 会话的 `_meta.antigravity.systemPrompt.append` 会附上一段**按角色区分**的团队指引，且只描述本桥实际暴露的工具；MCP `initialize` 的 instructions 同样按角色给出第一步该做什么。DSH 原生的 `team:policy` 段不会转发，因为它讲的是 `subagent`/`wait_agent`/`list_agents`——ACP 会话里没有这些工具。
 - 队友结束时 DSH 发出的是 `subagent-settled` 通知，与 `agent-message` 是两种来源。开启 **转发 DSH 团队/子代理消息** 后两者都会作为用户提示进入 AGY，队友的完成结果因此不会留在 DSH 侧无人处理。
 
 ### 验收清单
@@ -117,4 +118,4 @@ DSH 接受派工后，`subagent` 即返回队友名称，不等待最终答案�
 ## 从旧版插件迁移
 
 - 如果从 `dsh-antigravity-native` 迁移，新包名为 `@altairpaca/dsh-antigravity`，模型提供方 ID 为 `antigravity`。原 `antigravity-native` 会话仍可在 DSH 历史中阅读；新会话使用 `antigravity`。
-- 加载旧配置时仍接受 `subagentModels`、`subagentProviderEnabled`、`subagentDefaultMode`，仅用于兼容。这些键不再影响功能，也不在插件设置中显示。请改用 DSH 原生的 **子智能体 → 模型选择**。独立的 AGY → DSH 角色桥仍可使用。
+- `subagentModels`、`subagentProviderEnabled`、`subagentDefaultMode` 已从插件配置中删除。派工走 DSH 原生 `subagent` 工具加它自己的 **子智能体 → 模型选择** 允许列表，这三个键不再存在；旧 profile 里残留也不会报错（schema 忽略未知键），但没有任何代码再读它们。独立的 AGY → DSH 角色桥仍可使用。

@@ -2,77 +2,12 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { AntigravityAdapter } from '../src/host/adapter.ts'
 import { MemoryBindingStore } from '../src/host/binding-store.ts'
-import { DEFAULT_CONFIG, parseSubagentRoleRoutes, resolveConfig, snapshotConfig } from '../src/host/config.ts'
+import { DEFAULT_CONFIG, parseSubagentRoleRoutes, resolveConfig } from '../src/host/config.ts'
 import { openSubagentMcpBridge } from '../src/host/subagent/mcp-bridge.ts'
-import {
-  AntigravityContinuableSubagentProvider,
-  AntigravityOneShotSubagentProvider,
-  registerAntigravitySubagentProviders,
-} from '../src/host/subagent/provider.ts'
 import { PLUGIN_RECORD_TYPES, PROVIDER_ID } from '../src/shared/constants.ts'
 import { createFakeContext, createMockSubprocessRuntime, FakeAgent } from './helpers/fake-dsh.ts'
 
-describe('P3: Bidirectional subagent architecture (DSH -> Antigravity & Antigravity -> DSH)', () => {
-  it('registers both one-shot and continuable Antigravity subagent providers and executes both modes', async () => {
-    const runtime = createMockSubprocessRuntime()
-    const ctx = createFakeContext({ runtime })
-    const parentAgent = new FakeAgent('parent-sess-p3')
-    ctx.agents.register(parentAgent)
-
-    const config = snapshotConfig({
-      ...DEFAULT_CONFIG,
-      binaryPath: 'mock-agy',
-      subagentDefaultMode: 'one-shot',
-    })
-
-    const dispose = registerAntigravitySubagentProviders({
-      subagents: ctx.subagents,
-      config,
-      runtime,
-      defaultModel: 'gemini-3-pro',
-      getParentSession: id => ctx.agents.get(id)?.session,
-    })
-
-    try {
-      const primary = ctx.subagents.providers.get(PROVIDER_ID)
-      const secondary = ctx.subagents.providers.get(`${PROVIDER_ID}-continuable`)
-      assert.ok(primary instanceof AntigravityOneShotSubagentProvider)
-      assert.ok(secondary instanceof AntigravityContinuableSubagentProvider)
-
-      // 1) Execute one-shot subagent run
-      const ac = new AbortController()
-      const run = await primary.start({
-        cwd: process.cwd(),
-        prompt: [{ type: 'text', text: 'Summarize architecture' }],
-        signal: ac.signal,
-        parent: parentAgent,
-      } as any)
-
-      assert.ok(String(run.id).startsWith('agy-sub-'))
-      const result = await run.result
-      assert.equal(result.stopReason, 'completed')
-      assert.ok(
-        result.output.some(b => b.type === 'text' && b.text.includes('Summarize architecture')),
-        'Expected one-shot subagent text output',
-      )
-
-      // Parent session received running + completed plugin:antigravity/subagent records
-      const subRecords = parentAgent.session.events.filter(e => e.type === PLUGIN_RECORD_TYPES.subagent)
-      assert.equal(subRecords.length, 2)
-      assert.equal((subRecords[0]!.data as Record<string, unknown>).status, 'running')
-      assert.equal((subRecords[1]!.data as Record<string, unknown>).status, 'completed')
-
-      // 2) Verify continuable provider contract for DSH SubagentManager tree UI
-      assert.deepEqual(secondary.agentRouteDefaults, { provider: PROVIDER_ID, model: 'gemini-3-pro' })
-      assert.equal(secondary.capabilities.agentOptions, true)
-      // DSH 0.3.0: providers declare `continuable` and the manager creates the
-      // child (no prepareContinuable()/seed contract any more).
-      assert.equal((secondary as { continuable?: true }).continuable, true)
-      assert.equal(secondary.inheritsParentContext, false)
-    } finally {
-      dispose()
-    }
-  })
+describe('P3: Antigravity -> DSH delegation over the loopback MCP bridge', () => {
 
   it('routes Antigravity -> DSH multi-role subagents over loopback MCP returning pure structured JSON', async () => {
     const runtime = createMockSubprocessRuntime()

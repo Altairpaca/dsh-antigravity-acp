@@ -43,10 +43,7 @@ const EFFECT_OF: Record<string, ConfigEffect> = {
   enableMcpGateway: 'next-conversation',
   mcpGatewayAllowWrite: 'next-conversation',
   mcpGatewayAllowedPlugins: 'next-conversation',
-  subagentProviderEnabled: 'next-conversation',
-  subagentDefaultMode: 'next-conversation',
   teamMcpMode: 'next-conversation',
-  subagentModels: 'next-conversation',
   bridgeAllowedRoutes: 'next-conversation',
   subagentRoute: 'next-conversation',
   subagentRoleRoutes: 'next-conversation',
@@ -81,10 +78,7 @@ const GROUP_OF: Record<string, ConfigGroup> = {
   enableMcpGateway: 'defaults',
   mcpGatewayAllowWrite: 'defaults',
   mcpGatewayAllowedPlugins: 'defaults',
-  subagentProviderEnabled: 'subagents',
-  subagentDefaultMode: 'subagents',
   teamMcpMode: 'subagents',
-  subagentModels: 'subagents',
   bridgeAllowedRoutes: 'subagents',
   subagentRoute: 'subagents',
   subagentRoleRoutes: 'subagents',
@@ -117,10 +111,7 @@ const KIND_OF: Record<string, ConfigFieldKind> = {
   enableMcpGateway: 'checkbox',
   mcpGatewayAllowWrite: 'checkbox',
   mcpGatewayAllowedPlugins: 'string-list',
-  subagentProviderEnabled: 'checkbox',
-  subagentDefaultMode: 'text',
   teamMcpMode: 'text',
-  subagentModels: 'string-list',
   bridgeAllowedRoutes: 'route-list',
   subagentRoute: 'text',
   subagentRoleRoutes: 'role-map',
@@ -220,7 +211,6 @@ describe('DEFAULT_CONFIG defaults for the permission/pool fields', () => {
     assert.equal(DEFAULT_CONFIG.sessionIdleTtlMs, 15 * 60 * 1000)
     assert.equal(DEFAULT_CONFIG.sessionIdleTtlMs, 900_000)
     assert.equal(DEFAULT_CONFIG.maxCachedSessions, 6)
-    assert.deepEqual(DEFAULT_CONFIG.subagentModels, [])
     assert.deepEqual(DEFAULT_CONFIG.bridgeAllowedRoutes, [])
     assert.deepEqual(DEFAULT_CONFIG.additionalDirectories, [])
     assert.deepEqual(DEFAULT_CONFIG.subagentRoleRoutes, {})
@@ -244,7 +234,6 @@ describe('DEFAULT_CONFIG defaults for the permission/pool fields', () => {
     assert.equal(unwrap<string>(parsed.permissionOverrideApproval), 'dsh')
     assert.equal(unwrap<number>(parsed.sessionIdleTtlMs), 900_000)
     assert.equal(unwrap<number>(parsed.maxCachedSessions), 6)
-    assert.deepEqual(unwrap<string[]>(parsed.subagentModels), [])
     assert.deepEqual(unwrap<string[]>(parsed.bridgeAllowedRoutes), [])
     assert.deepEqual(unwrap<string[]>(parsed.additionalDirectories), [])
     assert.equal(unwrap<boolean>(parsed.showToolUpdates), true)
@@ -260,10 +249,8 @@ describe('DEFAULT_CONFIG defaults for the permission/pool fields', () => {
     const snap = snapshotConfig({})
     assert.deepEqual(snap, DEFAULT_CONFIG)
     // Arrays are copied, never shared with the singleton defaults.
-    snap.subagentModels.push('mutated')
     snap.bridgeAllowedRoutes.push('mutated/model')
     snap.additionalDirectories.push('/tmp/mutated')
-    assert.deepEqual(DEFAULT_CONFIG.subagentModels, [])
     assert.deepEqual(DEFAULT_CONFIG.bridgeAllowedRoutes, [])
     assert.deepEqual(DEFAULT_CONFIG.additionalDirectories, [])
 
@@ -271,13 +258,11 @@ describe('DEFAULT_CONFIG defaults for the permission/pool fields', () => {
       permissionOverrideApproval: 'always' as never,
       sessionIdleTtlMs: -1,
       maxCachedSessions: 1.5,
-      subagentDefaultMode: 'weird' as never,
       defaultMode: 'yolo' as never,
     })
     assert.equal(invalid.permissionOverrideApproval, 'dsh')
     assert.equal(invalid.sessionIdleTtlMs, 900_000)
     assert.equal(invalid.maxCachedSessions, 6)
-    assert.equal(invalid.subagentDefaultMode, 'one-shot')
     assert.equal(invalid.defaultMode, 'default')
 
     const explicit = snapshotConfig({ permissionFollowDsh: false, permissionOverrideApproval: 'deny', maxCachedSessions: 0 })
