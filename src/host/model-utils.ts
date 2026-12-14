@@ -220,6 +220,16 @@ export function isHumanMessage(message: DshMessageLike | undefined): boolean {
   return kind === undefined || kind === 'user'
 }
 
+/**
+ * True when the transcript already holds model output (an assistant reply or a
+ * tool result). A fresh session — including a DSH subagent child, whose first
+ * turn starts with an `agent-message` plus host-context user messages rather
+ * than exactly one human message — has none.
+ */
+export function hasConversationHistory(messages: readonly DshMessageLike[]): boolean {
+  return messages.some(message => message.role === 'assistant' || message.role === 'tool')
+}
+
 /** DSH agent/team message that may be forwarded when the profile opts in. */
 export function isAgentMessage(message: DshMessageLike | undefined): boolean {
   return !!message && message.role === 'user' && message.source?.kind === 'agent-message'

@@ -331,4 +331,84 @@ describe('P2: Full ACP native capabilities (modes, usage/tier, titles, elicitati
       rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('starts a DSH subagent child whose first turn is an agent-message plus host context, and still rejects mid-conversation switches', async () => {
+    const runtime = createMockSubprocessRuntime()
+    const ctx = createFakeContext({ runtime })
+    const store = new MemoryBindingStore()
+    const config = resolveConfig({ ...DEFAULT_CONFIG, binaryPath: 'mock-agy' })
+    const adapter = new AntigravityAdapter(config, ctx as any, store)
+    const child = new FakeAgent('sess-p2-subagent-child', { provider: PROVIDER_ID, model: 'gemini-3-pro' })
+    ctx.agents.register(child)
+
+    try {
+      const chunks = []
+      for await (const chunk of adapter.stream({
+        provider: PROVIDER_ID,
+        model: 'gemini-3-pro',
+        sessionId: child.id as any,
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            content: [{ type: 'text', text: 'Agent lead sent a message: reply with OK' }],
+            source: { kind: 'agent-message', form: 'relay', senderSessionId: 'sess-p2-root' },
+          },
+          {
+            id: 'm2',
+            role: 'user',
+            content: '<system-reminder>runtime context</system-reminder>',
+            source: { kind: 'runtime-context', form: 'snapshot' },
+          },
+          {
+            id: 'm3',
+            role: 'user',
+            content: '<system-reminder>skills</system-reminder>',
+            source: { kind: 'skill-catalog', form: 'catalog' },
+          },
+          {
+            id: 'm4',
+            role: 'user',
+            content: 'memory recall',
+            source: { kind: 'memory', form: 'recall' },
+          },
+          {
+            id: 'm5',
+            role: 'user',
+            content: '<system-reminder>time</system-reminder>',
+            source: { kind: 'time-context', form: 'snapshot' },
+          },
+        ] as any,
+      })) {
+        chunks.push(chunk)
+      }
+      assert.ok(chunks.some(c => c.type === 'text-delta' && c.text.length > 0), 'the child turn must reach ACP instead of failing the family-lock guard')
+      assert.ok(await store.get(child.id), 'a binding is persisted for the child')
+    } finally {
+      await adapter.dispose()
+    }
+
+    const adapter2 = new AntigravityAdapter(config, ctx as any, new MemoryBindingStore())
+    const existing = new FakeAgent('sess-p2-existing', { provider: PROVIDER_ID, model: 'gemini-3-pro' })
+    ctx.agents.register(existing)
+    try {
+      await assert.rejects(async () => {
+        for await (const _ of adapter2.stream({
+          provider: PROVIDER_ID,
+          model: 'gemini-3-pro',
+          sessionId: existing.id as any,
+          messages: [
+            { id: 'u1', role: 'user', content: 'hi' },
+            { id: 'a1', role: 'assistant', content: 'hello' },
+            { id: 'u2', role: 'user', content: 'switch to antigravity' },
+          ] as any,
+        })) {
+          // drain
+        }
+      }, (error: any) => error?.code === 'ACP_MODEL_FAMILY_LOCKED')
+    } finally {
+      await adapter2.dispose()
+    }
+  })
+
 })

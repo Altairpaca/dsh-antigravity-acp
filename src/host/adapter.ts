@@ -50,6 +50,7 @@ import {
   analyzePendingMessages,
   buildPromptBlocks,
   hasActiveImages,
+  hasConversationHistory,
   isHumanMessage,
   messageSignature,
   isAcpId,
@@ -973,7 +974,11 @@ export class AntigravityAdapter extends LlmAdapter {
     const binding = await this.store.get(sessionId)
     this.assertGeneration(generation)
 
-    if (!binding && messages.filter(isHumanMessage).length !== 1) {
+    // A session is new when it has no binding and no model output yet. Checking
+    // for assistant/tool history (instead of counting human messages) keeps
+    // DSH subagent children working: their first turn carries an agent-message
+    // plus host-context user messages, not a single human message.
+    if (!binding && (hasConversationHistory(messages) || messages.filter(isHumanMessage).length > 1)) {
       throw createLlmError(
         'An existing DSH Session cannot switch to Antigravity mid-conversation. Start a new Session instead.',
         'ACP_MODEL_FAMILY_LOCKED',

@@ -19,6 +19,7 @@ This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 - **Settled-teammate notices reach AGY (`model-utils`).** DSH reports a finishing child with source kind `subagent-settled`, not `agent-message`, so the notice previously stayed in the DSH session while AGY waited for a prompt that never came. Both kinds now forward under **Forward DSH team/subagent messages**, with the settlement notice prefixed `[DSH subagent finished]`.
 
 ### Fixed
+- **DSH subagents could not start on Antigravity (`adapter`).** The new-session guard required exactly one human message, but a DSH `subagent` child's first turn is an `agent-message` relay plus runtime-context/skill-catalog/memory/time-context user messages, so it counted zero human messages and every delegation failed immediately with `ACP_MODEL_FAMILY_LOCKED`. The guard now treats a session as fresh when it has no assistant/tool output (and at most one human message), so subagent children start while genuine mid-conversation switches remain rejected.
 - README tool names drifted from the code: it documented `team_task_claim` / `team_task_edit` / `team_task_complete`, which never existed as separate tools.
 
 ## 0.6.0 (2026-12-12)
