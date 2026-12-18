@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci
+      - run: npm run check
+
+  publish-npm:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # prepack in package.json builds lib/ before the tarball is made.
+      - run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  sync-registry:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: Altairpaca/dshregistry/action@main
+        with:
+          plugin-repo: Altairpaca/dsh-antigravity-acp
+          entry-name: dsh-antigravity-altairpaca
+          entry-description: "Antigravity ACP bridge for DSH: native Team task collaboration, bidirectional subagents, and ACP activity shown in the DSH timeline."
+          entry-tags: agents,models
+          entry-npm: "@altairpaca/dsh-antigravity"
+          tag-version: ${{ github.ref_name }}
+          sync-token: ${{ secrets.REGISTRY_SYNC_TOKEN }}
