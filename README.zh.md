@@ -7,7 +7,7 @@
 
 ## 安装
 
-环境要求：DSH `0.3.0-rc.1+`（0.3.x）、Node.js `>=24.22.3`（或 `26.13.1+`）、官方 Antigravity CLI（`agy`，建议 `1.5.25+`）。不再支持 DSH 0.2.x；该线请使用插件 0.5.0。CLI 可以从插件设置里安装/更新并登录（见下节），也可以自行预先安装并登录。
+环境要求：DSH `0.3.0-rc.1+`（0.3.x；已针对 `0.3.0-rc.4` 验证）、Node.js `>=24.22.3`（或 `26.13.1+`）、官方 Antigravity CLI（`agy`，建议 `1.5.25+`；已针对 `1.6.0` 验证）。不再支持 DSH 0.2.x；该线请使用插件 0.5.0。CLI 可以从插件设置里安装/更新并登录（见下节），也可以自行预先安装并登录。
 
 ```sh
 # DSH Web
@@ -117,5 +117,6 @@ DSH 接受派工后，`subagent` 即返回队友名称，不等待最终答案�
 
 ## 从旧版插件迁移
 
+- **DSH `0.3.0-rc.4` 的会话标题准入校验。** 由旧版插件写入标题的会话可能无法打开，并报 `SessionFormatError: session/title messageSeqs must be empty exactly for a user title`。插件 0.7.0 会写入合法的 provider 标题；已有的本地会话可用 `node scripts/repair-session-titles.mjs`（预演）再 `node scripts/repair-session-titles.mjs --apply` 修复，脚本会先把原文件备份到 `/tmp` 再原子替换。DSH 主目录不是默认值时传 `--root <dir>`。
 - 如果从 `dsh-antigravity-native` 迁移，新包名为 `@altairpaca/dsh-antigravity`，模型提供方 ID 为 `antigravity`。原 `antigravity-native` 会话仍可在 DSH 历史中阅读；新会话使用 `antigravity`。
 - `subagentModels`、`subagentProviderEnabled`、`subagentDefaultMode` 已从插件配置中删除。派工走 DSH 原生 `subagent` 工具加它自己的 **子智能体 → 模型选择** 允许列表，这三个键不再存在；旧 profile 里残留也不会报错（schema 忽略未知键），但没有任何代码再读它们。独立的 AGY → DSH 角色桥仍可使用。

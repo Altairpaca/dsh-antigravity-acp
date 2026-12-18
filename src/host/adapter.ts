@@ -107,6 +107,19 @@ export interface AdapterAgentLike {
   readonly session: Session | SessionLogTarget
 }
 
+/** Human user message with non-empty text: the only event an automatic title may cite. */
+function isHumanTitleInput(data: unknown): boolean {
+  if (data === null || typeof data !== 'object') return false
+  const record = data as { readonly source?: { readonly kind?: unknown }; readonly content?: unknown }
+  if (record.source?.kind !== 'user') return false
+  if (typeof record.content === 'string') return record.content.trim().length > 0
+  if (!Array.isArray(record.content)) return false
+  return record.content.some(block => block !== null && typeof block === 'object'
+    && (block as { readonly type?: unknown }).type === 'text'
+    && typeof (block as { readonly text?: unknown }).text === 'string'
+    && ((block as { readonly text: string }).text).trim().length > 0)
+}
+
 export interface AdapterContextLike {
   readonly subprocess: SubprocessRuntimeLike
   readonly workingDirectory: { get(session: unknown): string }
@@ -909,11 +922,30 @@ export class AntigravityAdapter extends LlmAdapter {
     const trimmed = title.trim()
     if (!trimmed) return
     try {
-      ;(agent.session as unknown as { append?(type: string, data: unknown): void }).append?.('session/title', {
-        title: trimmed,
-        messageSeqs: [],
-        source: { kind: 'provider', provider: PROVIDER_ID },
-      })
+      const session = agent.session as unknown as {
+        append?(type: string, data: unknown): void
+        snapshotEvents?(): readonly { readonly type?: unknown; readonly seq?: unknown; readonly data?: unknown }[]
+      }
+      const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : []
+      // DSH 0.3.0-rc.4 strictly validates stored V4 logs on open: a
+      // `session/title` event with source.kind !== 'user' must cite distinct
+      // earlier human `user/message` seqs (`messageSeqs` may be empty only for
+      // an explicit user rename). Collect those seqs from the live log and
+      // never append a provider title that cannot cite a human message.
+      const messageSeqs = events
+        .filter(event => event.type === 'user/message' && typeof event.seq === 'number'
+          && isHumanTitleInput(event.data))
+        .map(event => event.seq as number)
+      const currentTitle = [...events].reverse().find(event => event.type === 'session/title')?.data as
+        | { readonly title?: unknown }
+        | undefined
+      if (currentTitle?.title !== trimmed && messageSeqs.length > 0) {
+        session.append?.('session/title', {
+          title: trimmed,
+          messageSeqs,
+          source: { kind: 'provider', provider: PROVIDER_ID },
+        })
+      }
     } catch {
       // Ignore if session title event is unavailable in minimal mocks
     }

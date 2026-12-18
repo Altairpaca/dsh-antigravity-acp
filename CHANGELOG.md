@@ -4,7 +4,7 @@ All notable changes to `@altairpaca/dsh-antigravity` are documented in this file
 
 This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 
-## Unreleased
+## 0.7.0 (2026-12-18)
 
 ### Added
 - **The Lead gets the board, with `reassign`.** DSH never hands its tool schemas to an ACP session (`adapter.streamWithConfig` does not read `options.tools`), so an AGY Lead could not reach the native `team_task_*` tools either. The bridge now opens for the tree root as well, and only there does `team_task_update` gain the Lead-only `reassign` action (pass `owner` to assign, omit to unassign). A teammate is still never advertised an action it can only fail.
@@ -19,6 +19,7 @@ This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 - **Settled-teammate notices reach AGY (`model-utils`).** DSH reports a finishing child with source kind `subagent-settled`, not `agent-message`, so the notice previously stayed in the DSH session while AGY waited for a prompt that never came. Both kinds now forward under **Forward DSH team/subagent messages**, with the settlement notice prefixed `[DSH subagent finished]`.
 
 ### Fixed
+- **DSH 0.3.0-rc.4 session admission rejected titled Antigravity conversations (`adapter`).** DSH rc.4 strictly validates stored V4 logs on open: a `session/title` with a non-`user` source must cite distinct earlier human `user/message` seqs. ACP `session_info_update` titles were appended with `messageSeqs: []`, so every conversation that had received a title failed to reopen with `SessionFormatError: session/title messageSeqs must be empty exactly for a user title`. `syncSessionTitle` now cites the session's earlier human text messages, skips the append when none can be cited (keeping the title in the session binding), and ignores repeated identical titles. `scripts/repair-session-titles.mjs` backs up and repairs already-written logs (dry-run by default; `--apply` rewrites atomically and preserves DSH's concatenated zstd frame layout). On this machine 25 sessions / 44 events were repaired and all local V4 logs pass the rc.4 validator.
 - **DSH subagents could not start on Antigravity (`adapter`).** The new-session guard required exactly one human message, but a DSH `subagent` child's first turn is an `agent-message` relay plus runtime-context/skill-catalog/memory/time-context user messages, so it counted zero human messages and every delegation failed immediately with `ACP_MODEL_FAMILY_LOCKED`. The guard now treats a session as fresh when it has no assistant/tool output (and at most one human message), so subagent children start while genuine mid-conversation switches remain rejected.
 - README tool names drifted from the code: it documented `team_task_claim` / `team_task_edit` / `team_task_complete`, which never existed as separate tools.
 

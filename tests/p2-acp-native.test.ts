@@ -26,6 +26,11 @@ describe('P2: Full ACP native capabilities (modes, usage/tier, titles, elicitati
     try {
       const resolved = await adapter.resolveModel(PROVIDER_ID, 'gemini-3-pro')
       assert.equal(resolved.context?.contextWindow, 1_048_576)
+      const humanMessage = agent.session.append('user/message', {
+        role: 'user',
+        content: [{ type: 'text', text: '[RICH] hello' }],
+        source: { kind: 'user' },
+      }, { surfaceOp: 'append' })
 
       // Turn 1: [RICH] triggers session_info_update + usage_update
       const chunks1 = []
@@ -42,6 +47,11 @@ describe('P2: Full ACP native capabilities (modes, usage/tier, titles, elicitati
       const titleEvents = agent.session.events.filter(e => e.type === 'session/title')
       assert.equal(titleEvents.length, 1)
       assert.equal((titleEvents[0]!.data as { title: string }).title, 'Rich Timeline Session')
+      assert.deepEqual(titleEvents[0]!.data, {
+        title: 'Rich Timeline Session',
+        messageSeqs: [humanMessage.seq],
+        source: { kind: 'provider', provider: PROVIDER_ID },
+      })
 
       const binding = await store.get(agent.id)
       assert.equal(binding?.tier, 'ultra')

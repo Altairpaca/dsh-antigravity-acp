@@ -7,7 +7,7 @@ Independent Antigravity ACP integration for [DeepSeek Harness (DSH)](https://git
 
 ## Install
 
-Requirements: DSH `0.3.0-rc.1+` (0.3.x), Node.js `>=24.22.3` (or `26.13.1+`), and the official Antigravity CLI (`agy`, `1.5.25+` recommended). DSH 0.2.x is no longer supported; use plugin 0.5.0 for that line. The CLI can be installed/updated and signed in from the plugin's settings (see below), or you can install and sign in yourself first.
+Requirements: DSH `0.3.0-rc.1+` (0.3.x; tested against `0.3.0-rc.4`), Node.js `>=24.22.3` (or `26.13.1+`), and the official Antigravity CLI (`agy`, `1.5.25+` recommended; tested against `1.6.0`). DSH 0.2.x is no longer supported; use plugin 0.5.0 for that line. The CLI can be installed/updated and signed in from the plugin's settings (see below), or you can install and sign in yourself first.
 
 ```sh
 # DSH Web
@@ -117,5 +117,6 @@ The Team bridge uses loopback HTTP directly if the official `agy acp` advertises
 
 ## Migrating from an earlier plugin build
 
+- **DSH `0.3.0-rc.4` session-title admission.** Conversations titled by an earlier plugin build can fail to open with `SessionFormatError: session/title messageSeqs must be empty exactly for a user title`. Plugin 0.7.0 writes valid provider titles. Repair existing local sessions with `node scripts/repair-session-titles.mjs` (dry run) then `node scripts/repair-session-titles.mjs --apply`; originals are backed up under `/tmp` before the atomic rewrite. Pass `--root <dir>` for a non-default DSH home.
 - If moving from `dsh-antigravity-native`, the package is now `@altairpaca/dsh-antigravity` and the model provider ID is `antigravity`. Earlier `antigravity-native` sessions remain readable in DSH history; use `antigravity` for new sessions.
 - `subagentModels`, `subagentProviderEnabled` and `subagentDefaultMode` were removed from the plugin config. Delegation to Antigravity runs through DSH’s native `subagent` tool and its own **Subagent → Model selection** allowlist, so these keys no longer exist; an old profile that still carries them loads fine because the schema ignores unknown keys, but nothing reads them. The separate AGY → DSH role bridge is still available.
