@@ -1,13 +1,13 @@
 # `@altairpaca/dsh-antigravity`
 
-Independent Antigravity ACP integration for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), targeting `agy acp 1.5.25+` and DSH `0.3.0+` (the 0.3.x line).
+Independent Antigravity ACP integration for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), targeting `agy acp 1.5.25+` and DSH `0.3.0-rc.1+` (the 0.3.x and 0.4.x lines).
 
 > **Independent Evolution & Attribution**
 > This repository evolves independently from [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT). Original MIT copyright notices are preserved in [LICENSE](./LICENSE).
 
 ## Install
 
-Requirements: DSH `0.3.0-rc.1+` (0.3.x; tested against `0.3.0-rc.4`), Node.js `>=24.22.3` (or `26.13.1+`), and the official Antigravity CLI (`agy`, `1.5.25+` recommended; tested against `1.6.0`). DSH 0.2.x is no longer supported; use plugin 0.5.0 for that line. The CLI can be installed/updated and signed in from the plugin's settings (see below), or you can install and sign in yourself first.
+Requirements: DSH `0.3.0-rc.1+` (0.3.x and 0.4.x; tested against `0.3.0-rc.5` and `0.4.0-alpha.1`; `0.4.0` stable is covered by the compatibility manifest but was not yet published for runtime testing), Node.js `>=24.22.3` (or `26.13.1+`), and the official Antigravity CLI (`agy`, `1.5.25+` recommended; tested against `1.6.0`). DSH 0.2.x is no longer supported; use plugin 0.5.0 for that line. The CLI can be installed/updated and signed in from the plugin's settings (see below), or you can install and sign in yourself first.
 
 ```sh
 # DSH Web

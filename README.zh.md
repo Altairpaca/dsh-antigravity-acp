@@ -1,13 +1,13 @@
 # `@altairpaca/dsh-antigravity`
 
-面向 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的独立演进 Antigravity ACP 插件，目标环境为 `agy acp 1.5.25+` 与 DSH `0.3.0+`（0.3.x 线）。
+面向 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的独立演进 Antigravity ACP 插件，目标环境为 `agy acp 1.5.25+` 与 DSH `0.3.0-rc.1+`（0.3.x 与 0.4.x 线）。
 
 > **独立演进与版权声明**
 > 本仓库基于 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT 协议）的设计基线重构并独立演进，原上游 MIT 版权声明完整保留于 [LICENSE](./LICENSE)。
 
 ## 安装
 
-环境要求：DSH `0.3.0-rc.1+`（0.3.x；已针对 `0.3.0-rc.4` 验证）、Node.js `>=24.22.3`（或 `26.13.1+`）、官方 Antigravity CLI（`agy`，建议 `1.5.25+`；已针对 `1.6.0` 验证）。不再支持 DSH 0.2.x；该线请使用插件 0.5.0。CLI 可以从插件设置里安装/更新并登录（见下节），也可以自行预先安装并登录。
+环境要求：DSH `0.3.0-rc.1+`（0.3.x 与 0.4.x；已针对 `0.3.0-rc.5` 与 `0.4.0-alpha.1` 验证；`0.4.0` 正式版已纳入兼容清单门禁，但尚未发布，未做运行时实测）、Node.js `>=24.22.3`（或 `26.13.1+`）、官方 Antigravity CLI（`agy`，建议 `1.5.25+`；已针对 `1.6.0` 验证）。不再支持 DSH 0.2.x；该线请使用插件 0.5.0。CLI 可以从插件设置里安装/更新并登录（见下节），也可以自行预先安装并登录。
 
 ```sh
 # DSH Web

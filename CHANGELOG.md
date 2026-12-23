@@ -4,6 +4,12 @@ All notable changes to `@altairpaca/dsh-antigravity` are documented in this file
 
 This project evolved independently from `vaspike/dsh-antigravity-native` (MIT).
 
+## 0.7.1 (2026-12-24)
+
+### Changed
+- **DSH 0.4.x compatibility ranges.** `engines.dsh` and every `@deepseek-ai/dsh-*` peer range now accept the 0.3.x and 0.4.x lines (`^0.3.0-rc.1 || ^0.4.0-alpha.1`), including 0.4 prereleases and a future 0.4.0 stable, while still excluding 0.2.x and 0.5.x. The Cordis peer also accepts the `4.2.2-alpha.3` line shipped by DSH `0.4.0-alpha.1`. DSH's published plugin compatibility gate now passes for `0.3.0-rc.5`, `0.4.0-alpha.1`, and `0.4.0` (the last is a static manifest check; that version was not published for runtime testing).
+- Added a manifest regression test that checks the declared ranges against supported and unsupported runtime versions.
+
 ## 0.7.0 (2026-12-18)
 
 ### Added
